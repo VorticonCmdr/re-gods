@@ -190,6 +190,20 @@ export class DamageGrid {
   }
 
   /**
+   * CS:0xA9AE-0xA9E3 — invulnerability aura orb stamp (tag 0xFE, 10000 dmg in
+   * normal mode). Bounds-checks SI before offsetting by -ROW_STRIDE (if y & 8
+   * is clear) or +ROW_STRIDE (if y & 8 is set).
+   */
+  stampAura(x, y) {
+    const si = GRID_ORIGIN + (x >> 3) + (y & ~7) * 6;
+    if (si < WRITE_LO || si >= WRITE_HI) return false;
+    const target = (y & 8) ? si + ROW_STRIDE : si - ROW_STRIDE;
+    const i = this._at(target);
+    if (i >= 0 && i < GRID_BYTES) this.buf[i] = 0xfe;
+    return true;
+  }
+
+  /**
    * CS:0xC2B6 — the familiar's own stamp: tag 0xFF into the 2x2 block one
    * cell right and one row down from its screen position (DI + 0x31/0x32/
    * 0x61/0x62), with the WRITE window checked on DI itself and no half-band

@@ -206,10 +206,17 @@ export function groupRewardPositionA(members) {
  * cl/dl — i.e. the LOW nibble is used when weight >= rand, probability
  * (weight+1)/128. */
 export function rollStrategy(seedPair, seedWeight, draw) {
+  return rollStrategyPair(seedPair, seedWeight, draw).chosen;
+}
+
+/** CS:0xE748 — returns both the chosen and alternate strategy nibbles so
+ *  strategy 2's fallback (loc_E892) can retry the other nibble when carrying
+ *  or when no markers exist. */
+export function rollStrategyPair(seedPair, seedWeight, draw) {
   const lo = seedPair & 0xf;
   const hi = (seedPair >> 4) & 0xf;
   const rand = draw() & 0x7f;
-  return seedWeight < rand ? hi : lo;
+  return seedWeight < rand ? { chosen: hi, alt: lo } : { chosen: lo, alt: hi };
 }
 
 /* ── Strategy 1 — CS:0xe9da, the weighted min-cost ZONE search ────────────
@@ -371,11 +378,12 @@ export function strategy1(entity, desc, camera, rand) {
     const pt = pointInZone(zoneNumber1Based, camera, rand);
     entity.goalX = pt.x; entity.goalY = pt.y;
     entity.storedZone = zoneNumber1Based;
+    entity.arrivedCoarse = false;                       // CS:0xEAEF
     entity.goalFresh = true;
   };
 
   if (desired === current) {
-    if (entity.storedZone === current && entity.goalFresh) return;   // already fresh
+    if (entity.storedZone === current && !entity.arrivedCoarse) return;   // CS:0xEA7C
     setGoal(current);
     return;
   }
@@ -395,27 +403,31 @@ export function strategy1(entity, desc, camera, rand) {
     if (ZONE_SCRATCH[z - 1] === 0) break;
   }
 
+  /* CS:0xEA20-0xEA6C: loc_EA2E is inc (stepFwd6), loc_EA39 is dec (stepBack6).
+   *   cl < 0 (fwd failed) -> stepBack6
+   *   ch < 0 (back failed) -> stepFwd6
+   *   ch > cl (back longer) -> stepBack6
+   *   ch < cl (fwd longer) -> stepFwd6
+   *   tie -> higher ZONE_SCRATCH value wins (vb > vf -> back, vf > vb -> fwd). */
   let result;
   if (forwardSteps === -1 && backwardSteps === -1) {
-    result = current;                                  // both directions blocked — stay put
+    result = current;
   } else if (forwardSteps === -1) {
-    result = stepFwd6(current);                         // ⚠️ forward FAILED — step forward anyway
+    result = stepBack6(current);                        // CS:0xEA22 -> loc_EA39
   } else if (backwardSteps === -1) {
-    result = stepBack6(current);                        // ⚠️ backward FAILED — step backward anyway
+    result = stepFwd6(current);                         // CS:0xEA26 -> loc_EA2E
   } else if (forwardSteps === backwardSteps) {
     const neighborFwd = stepFwd6(current), neighborBack = stepBack6(current);
     const vf = ZONE_SCRATCH[neighborFwd - 1], vb = ZONE_SCRATCH[neighborBack - 1];
-    /* ⚠️ Step toward the LOWER-valued neighbour — i.e. AWAY from whichever
-     * side scores higher — the same "wrong direction" shape as both
-     * branches above, applied to a tie. */
-    if (vf > vb) result = neighborBack;
-    else if (vf < vb) result = neighborFwd;
+    if (vb > vf) result = neighborBack;
+    else if (vf > vb) result = neighborFwd;
     else result = (rand() & 1) ? neighborFwd : neighborBack;
-  } else if (forwardSteps > backwardSteps) {
-    result = stepBack6(current);                         // forward path LONGER — step BACKWARD
+  } else if (backwardSteps > forwardSteps) {
+    result = stepBack6(current);                        // CS:0xEA2A -> loc_EA39
   } else {
-    result = stepFwd6(current);                          // backward path LONGER — step FORWARD
+    result = stepFwd6(current);                         // loc_EA2E
   }
+  if (result === entity.storedZone && !entity.arrivedCoarse) return;   // CS:0xEA7C
 
   setGoal(result);
 }
@@ -482,21 +494,28 @@ export function strategy1(entity, desc, camera, rand) {
  *   `camera`/`markers` already use elsewhere in this file.
  */
 export function strategy2(entity, markers, camera, rand, desc = null, objects = null) {
-  if (entity.carriedType >= 0) return;                  // CS:0xE88C `js e89c` fails — see above
-  if (!markers || markers.length === 0) return;        // nothing to seek — leave the goal alone
-  /* Uniform pick over the list. The specific RNG consumption for "pick one
-   * marker" was not given as a cited CS:0xe88c instruction this session —
-   * `rand() % length` is this port's own choice to satisfy "uniform, via
-   * rand()", not a transcribed original formula. */
-  const marker = markers[rand() % markers.length];
-  entity.goalX = marker.x + camera.x;
-  entity.goalY = marker.y + camera.y;
+  if (entity.carriedType >= 0) return false;            // CS:0xE88C `js e89c` fails -> loc_E892
+  if (!markers || markers.length === 0) return false;   // CS:0xE89C `[398h] == 0` -> loc_E892
+  /* CS:0xE8A3-0xE8B7: [DS:0x0208] points at marker 0 (reset to 0xB5DC at CS:0xDF45),
+   * converted to world space with (-8, -8) bias. */
+  const marker = markers[0];
+  let gx = marker.x + camera.x - 8;
+  let gy = marker.y + camera.y - 8;
+  /* CS:0xE8BA-0xE8F0: when stealFlagBits === 0, jitter each axis by [-8..+7]. */
+  if (desc && stealFlagBits(desc.flags, marker.type) === 0) {
+    gx += (rand() & 0xf) - 8;
+    gy += (rand() & 0xf) - 8;
+  }
+  entity.goalX = gx;
+  entity.goalY = gy;
+  entity.arrivedCoarse = false;                         // CS:0xE8F7
   entity.storedZone = -1;                               // not a zone-strategy goal — see strategy1
   entity.goalFresh = true;
 
   /* CS:0xE8FB `call 0xE90E` — the theft attempt, run every time this branch
-   * sets a fresh goal (not gated on the goal-pick's own outcome). */
+   * sets a fresh goal. */
   if (objects) stealAttempt(entity, markers, desc, camera, objects);
+  return true;
 }
 
 /** CS:0xE90E/0xE99F's shared 2-bit descriptor-flag test: ordinary categories
@@ -749,88 +768,80 @@ const REACH_INDEX_DELTA = REACH_OFFSETS.map((o) => o.dCol + o.dRow * ROW_STRIDE)
  * DS:0xda68 bytes need only replace this array; nothing else here depends on
  * its exact contents. UNKNOWN_e4e2_displacement_values.
  */
-export const DISPLACEMENT_TABLE =
-  REACH_OFFSETS.map((o) => ({ dx: o.dCol * CELL, dy: o.dRow * CELL }));
+/* DS:0xDA68 — 48 verbatim signed (i16 dx, i16 dy) evasion vectors extracted
+ * from game/GAME.EXE (file 0x1DBC8). Steers AWAY from detected projectiles. */
+export const DISPLACEMENT_TABLE = Object.freeze([
+  [4, 4], [3, 4], [2, 4], [-2, 4], [-3, 4], [-4, 4],
+  [4, 3], [4, 2], [4, -2], [4, -3], [-4, 3], [-4, 2],
+  [-4, -2], [-4, -3], [4, -4], [3, -4], [2, -4], [-2, -4],
+  [-3, -4], [-4, -4], [3, 3], [2, 3], [2, 3], [1, 3],
+  [-1, 3], [-2, 3], [-2, 3], [-3, 3], [3, 2], [3, 2],
+  [3, 1], [3, -1], [3, -2], [3, -2], [-3, 2], [-3, 2],
+  [-3, 1], [-3, -1], [-3, -2], [-3, -2], [3, -3], [2, -3],
+  [2, -3], [1, -3], [-1, -3], [-2, -3], [-2, -3], [-3, -3],
+].map(([dx, dy]) => Object.freeze({ dx, dy })));
 
-/**
- * CS:0xe487 -> FUN_1000_e4e2 — stage 3. Exported but deliberately NOT wired
- * into `tick()`'s live pipeline — see the file header and the comment inside
- * `tick()` itself, right at the point (between its `stageAccelerate` and
- * `stageSpeedClamp` calls) where a future integration pass inserts a call to
- * this function, once it can supply a DamageGrid and the snapped camera.
- *
- * ⚠️ THE DISPLACEMENT CURSOR DRIFTS, DELIBERATELY REPRODUCED, NOT "FIXED".
- * It starts at 0 and advances by ONE ON EVERY SCAN STEP — hit or miss —
- * and is NEVER reset mid-scan. A hit reads DISPLACEMENT_TABLE at the
- * cursor's value AT THAT MOMENT (i.e. before that same step's own
- * increment), so a hit on the very first probed cell reads index 0 cleanly,
- * while a later hit reads whatever index the elapsed step count has
- * drifted the cursor to by then — almost certainly NOT the "next" table
- * entry. Only the FIRST of up to two hits ever steers anything (see the
- * return value below); the second is still tracked in the returned `hits`
- * array purely so this drift is independently checkable without changing
- * the entity's own observable motion — matching this project's own habit
- * of exposing a bug's mechanism for verification even where its gameplay
- * effect is nil (see pathfind-producers.js's own `UNKNOWN_fb1a_cx_intent`
- * for the same shape of thing).
- *
- * @param {EntityA} entity
- * @param {{attackGate:number, stepCap:number}} desc  descriptor +0xf and
- *   +0xc — `+0xc` (`desc.stepCap`) is the SAME field stage 2
- *   (`stageAccelerate`) already reads as its own second argument; it is
- *   reused here verbatim, not duplicated under a second `stepCap2` name.
- * @param {{buf:Uint8Array}} grid  a collision.js DamageGrid, read directly
- *   via its public `buf` array (mirroring DamageGrid's own private `_at`
- *   bounds convention: `buf[si - GRID_LO]`) rather than through `scan()` —
- *   see this file's own import comment for why `scan()`'s clip prologue
- *   would be the wrong one here.
- * @param {{x:number,y:number}} camera  the snapped scroll origin
- * @returns {?{dx:number, dy:number, step:number, hits:Array<{step:number,
- *   cursor:number, dx:number, dy:number}>}} null when nothing was found (the
- *   gate was off, the budget ran out, or the probe ran off the grid before
- *   anything was found); otherwise the already-doubled-and-clamped steering
- *   delta from the FIRST hit, plus every hit found (up to 2) for inspection.
- */
+const DISPLACEMENT_BYTES = (() => {
+  const buf = new Uint8Array(DISPLACEMENT_TABLE.length * 4);
+  const dv = new DataView(buf.buffer);
+  for (let i = 0; i < DISPLACEMENT_TABLE.length; i++) {
+    dv.setInt16(i * 4, DISPLACEMENT_TABLE[i].dx, true);
+    dv.setInt16(i * 4 + 2, DISPLACEMENT_TABLE[i].dy, true);
+  }
+  return buf;
+})();
+const DISPLACEMENT_VIEW = new DataView(DISPLACEMENT_BYTES.buffer);
+
+/** CS:0xE487 -> loc_E4E2 — System A projectile-evasion scan (stage 3). */
 export function stageAttack(entity, desc, grid, camera) {
   if (!desc.attackGate) return null;
 
-  const budget = (0x10 - desc.attackGate) & 0xf;       // CS:0xE4FE-E503
-  const STEP_CEILING = 0x2f;                           // CS's own CL seed, 47
-  const steps = Math.min(budget, STEP_CEILING);
+  let ch = (0x10 - desc.attackGate) & 0xf;             // CS:0xE4FE-E503
+  if (ch === 0) ch = 16;
 
   const sx = entity.x - camera.x, sy = entity.y - camera.y;
-  const entityIdx = cellIndex(sx, sy);                 // "the entity's own damage-grid cell"
+  /* CS:0xE51A-0xE52D: screen-space cull. */
+  if (sx >= 0x140 || sx <= -32 || sy <= -16 || sy >= 0xc0) return null;
+
+  /* CS:0xE52F-0xE546: half-up X rounding before cellIndex. */
+  const entityIdx = cellIndex(sx, sy) + ((sx & 4) ? 1 : 0);
+  const skipFd = entity.strategy === 0;                // CS:0xE55C/E562
 
   const found = [];
-  let cursor = 0;                                      // the drifting displacement-table index
-  for (let step = 0; step < steps; step++) {
-    const idx = entityIdx + REACH_INDEX_DELTA[step % REACH_OFFSETS.length];
-    if (idx < GRID_LO || idx >= GRID_HI) break;         // off the edge of the grid — stop entirely
-    const tag = grid.buf[idx - GRID_LO];
-    if (tag !== 0 && tag !== 0xfd) {
-      /* A cell tagged EXACTLY 0xFD is never a valid target for this scan
-       * (CS:0xe5b9) — see collision.js's own SPECIAL_TAGS: nothing in the
-       * shipped game ever stamps that tag, so this branch is provably dead
-       * on real data. Modelled faithfully anyway, per this project's own
-       * standing practice for known-dead-but-real mechanisms. */
-      const d = DISPLACEMENT_TABLE[cursor % DISPLACEMENT_TABLE.length];
-      found.push({ step, cursor, dx: d.dx, dy: d.dy });
+  let hitCount = 0;
+  let byteOff = 0;                                     // [2A8h] relative to DS:0xDA68
+  let sumDx = 0, sumDy = 0;
+  let cl = 0x2f;                                       // CS:0xE4FA
+  for (let step = 0; cl >= 0 && step < REACH_INDEX_DELTA.length; step++, cl -= ch) {
+    const idx = entityIdx + REACH_INDEX_DELTA[step];
+    if (idx >= GRID_LO && idx < GRID_HI) {
+      const tag = grid.buf[idx - GRID_LO];
+      if (tag !== 0 && !(skipFd && tag === 0xfd)) {
+        if ((hitCount & 2) === 0) {                    // CS:0xE5BE/E5D1
+          hitCount++;
+          const o = byteOff % DISPLACEMENT_BYTES.length;
+          const dx = DISPLACEMENT_VIEW.getInt16(o, true);
+          const dy = DISPLACEMENT_VIEW.getInt16((o + 2) % DISPLACEMENT_BYTES.length, true);
+          sumDx += dx;
+          sumDy += dy;
+          found.push({ step, byteOff, dx, dy });
+        }
+      }
     }
-    cursor++;                                           // unconditional — every step, hit or miss
-    if (found.length >= 2) break;
+    byteOff += hitCount;                               // CS:0xE57B / E5A2 — drifts by hitCount bytes/step
   }
-  if (found.length === 0) return null;
+  if (sumDx === 0 && sumDy === 0) return null;         // CS:0xE490-E494
 
-  entity.stepCap = 10;                                  // CS:0xE496 — the windup, entity +0x16
-  entity.arrivedFine = false;
+  entity.stepCap = 10;                                 // CS:0xE496
+  entity.arrivedFine = false;                          // CS:0xE49B
 
-  const cap = desc.stepCap;                             // descriptor +0xc, stage 2's OWN cap operand
-  const dx = clamp(found[0].dx * 2, -cap, cap);
-  const dy = clamp(found[0].dy * 2, -cap, cap);
-  entity.vx = entity.prevVx + dx;                        // blends onto the PRE-stage-2 velocity —
-  entity.vy = entity.prevVy + dy;                        // see tick()'s own prevVx/prevVy snapshot
+  const cap = desc.stepCap;                            // CS:0xE4A3
+  const dx = clamp(sumDx * 2, -cap, cap);
+  const dy = clamp(sumDy * 2, -cap, cap);
+  entity.vx = entity.prevVx + dx;
+  entity.vy = entity.prevVy + dy;
 
-  return { dx, dy, step: found[0].step, hits: found };
+  return { dx, dy, step: found[0]?.step ?? 0, hits: found };
 }
 
 /** CS:0xe44d — clamp velocity to descriptor [+0xb], sign-extended. */
@@ -913,7 +924,6 @@ export function stageFacingAndFire(e, desc) {
 
   const hiNibble = (fireByte >> 4) & 0xf;
   const right = e.vx > 0;
-  e.facing = right ? 1 : 0;
   const dir = right ? hiNibble : -hiNibble;         // CS:0xe6ad `neg bx`
   const muzzleX = right ? e.x + 0x20 : e.x - 8;      // CS:0xe6c7/0xe6b3
   return { x: muzzleX, y: e.y, dir };
@@ -1085,6 +1095,7 @@ export class EntityA {
      * stage 2 ran, not stage 2's own output. */
     this.prevVx = 0;
     this.prevVy = 0;
+    this.justAlive = false;
   }
 
   get alive() { return this.state > 0; }
@@ -1131,6 +1142,7 @@ export class EntityA {
    */
   tick(hero, desc, draw, frozen = false, camera = null, markers = null, grid = null, objects = null,
        group = null) {
+    this.justAlive = false;
     /* Pre-life FSM — see UNKNOWN_sysA_prelife_driver in the file header. */
     if (this.state === EST.WAITING) {
       this.timer = (this.timer - 1) & 0xffff;              // CS:0xE31A `dec` / `jz`
@@ -1138,7 +1150,11 @@ export class EntityA {
       return null;
     }
     if (this.state === EST.MATERIALISING) {
-      if (--this.timer <= 0) { this.state = this.hp; this.timer = 0; }
+      if (--this.timer <= 0) {
+        this.state = this.hp;
+        this.timer = 0;
+        this.justAlive = true;                              // CS:0xE317 — skip animation on spawn tick
+      }
       return null;
     }
     /* CS:0xE2EC's own dispatch — reached from the outer per-entity loop
@@ -1217,20 +1233,46 @@ export class EntityA {
      * (`strategy1`/`strategy2`, above) need a `camera`; a caller that omits
      * it (or `markers` for strategy 2) gets the pre-this-session fallback of
      * leaving the goal untouched, rather than a throw. */
-    /* CS:0xE6F1: with a leader in the group, a member not yet ranked may
-     * join as a follower (one draw) before the ordinary roll. */
-    if (this.strategy < 0 && !(group && group.rt.tryJoin(group.k, this, group.i, desc, draw))) {
-      this.strategy = rollStrategy(desc.seedPair, desc.seedWeight, draw);
+    /* CS:0xE6F1 / CS:0xE748: with a leader in the group, an unranked member
+     * may join as a follower (strategy 4, sticky). Otherwise roll (chosen, alt)
+     * — only strategy 0 (CS:0xE7C6) and follower-join (CS:0xE741) persist in
+     * `this.strategy` ([di+24h]); strategies 1 and 2 re-roll every tick. */
+    let activeStrategy = this.strategy;
+    if (activeStrategy < 0) {
+      if (group && group.rt.tryJoin(group.k, this, group.i, desc, draw)) {
+        activeStrategy = this.strategy;
+      } else {
+        let { chosen, alt } = rollStrategyPair(desc.seedPair, desc.seedWeight, draw);
+        /* CS:0xE77B-0xE7C5: strategy 0 leader/follower formation gate. */
+        if (chosen === 0 && group && desc.leadWeight) {
+          if (this.rank === 1) {
+            const ranked = group.rt.count(group.k);
+            const living = group.rt.living(group.k) || 1;
+            if (Math.floor((ranked * 128) / living) < desc.leadWeight) {
+              chosen = alt !== 0 ? alt : 1;
+            }
+          } else if ((draw() & 0x7f) <= desc.leadWeight) {
+            chosen = alt !== 0 ? alt : 1;
+          }
+        }
+        if (chosen === 2 && (this.carriedType >= 0 || !markers || markers.length === 0)) {
+          chosen = alt !== chosen ? alt : 1;             // loc_E892
+        }
+        activeStrategy = chosen;
+        if (activeStrategy === 0) this.strategy = 0;     // CS:0xE7C6
+      }
     }
-    if (this.strategy === 4) {
+    if (activeStrategy === 4) {
       if (group) group.rt.strategy4(group.k, this, desc, group.planeA);   // CS:0xE7DB
-    } else if (this.strategy === 0) {
+    } else if (activeStrategy === 0) {
       this.goalX = hero.x;
       this.goalY = hero.y + 8;
-    } else if (this.strategy === 1) {
+    } else if (activeStrategy === 1) {
       if (camera) strategy1(this, desc, camera, draw);       // CS:0xe9da
-    } else if (this.strategy === 2) {
-      if (camera) strategy2(this, markers, camera, draw, desc, objects);   // CS:0xe88c
+    } else if (activeStrategy === 2) {
+      if (camera && !strategy2(this, markers, camera, draw, desc, objects)) {
+        strategy1(this, desc, camera, draw);
+      }
     }
 
     /* CS:0xE001's own first act, before stage 2 runs, is a per-tick snapshot
@@ -1255,8 +1297,12 @@ export class EntityA {
     if (camera && grid) stageAttack(this, desc, grid, camera);
     /* Stage 4. */
     stageSpeedClamp(this, desc.speedCap);
-    /* Stage 5. */
+    /* Stage 5 — CS:0xE06E-0xE08C: update facing from movement delta. */
+    const oldX = this.x;
     stageApply(this, frozen);
+    const dxMove = oldX - this.x;
+    if (dxMove >= 2) this.facing = 1;                  // moved LEFT >= 2px
+    else if (dxMove <= -2) this.facing = 0;            // moved RIGHT >= 2px
     /* Stage 6. */
     const fired = stageFacingAndFire(this, desc);
     /* CS:0xE039 — the leader writes its post-move position into the trail. */

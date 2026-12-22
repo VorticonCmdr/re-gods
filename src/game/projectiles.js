@@ -710,6 +710,7 @@ export function stepFireball(area, cam, wobble, opts = {}) {
     }
     if (grid.stamp2x2(sx, sy, p.tag)) stamped++;
   }
+  if (weapon) weapon.frame = (weapon.frame + weapon.facing) & 3;   // CS:0x9E23-0x9E2C
   return { moved, culled, stamped, hitTerrain, brokeBlocks, hits };
 }
 
@@ -989,8 +990,10 @@ export function stepMagicAxe(area, state, cam, wallAt, opts = {}) {
       p.tag = 0; expired++; continue;
     }
     moved++;
+    p.sprite = axeSprite(weapon ? weapon.frame : 0, i, p.landed);
     if (grid && weapon && grid.stamp2x2(sx, sy, p.tag)) stamped++;
   }
+  if (weapon) weapon.frame = (weapon.frame + 1) % AXE_SPRITE_PHASES;   // CS:0xA78B-0xA798
   return { moved, culled, bounced, expired, stamped };
 }
 
@@ -1201,7 +1204,9 @@ export function stepTimeBomb(p, state, cam, wallAt, groundAt, cellAt = null) {
     state.phase = n >= 0x17 ? BOMB_REST : n + 1;      // CS:0xa1c3-0xa1cf
   }
   p.dir -= 1;                                         // CS:0xa261 — the fuse
-  return { status: 'fly', sprite: BOMB_SPRITE_BASE + (p.dir & 3), sfx };
+  const sprite = BOMB_SPRITE_BASE + (p.dir & 3);
+  p.sprite = sprite;
+  return { status: 'fly', sprite, sfx };
 }
 
 /**
@@ -1324,7 +1329,9 @@ export function spawnTimeBombVolley(m, tag, right) {
  */
 export const HUNTER_COAST_SENTINEL = 0xf00;         // CS:0x9EEF/0x9EA8
 export const HUNTER_COAST_TICK = 0x100;             // CS:0x9E74 `add cx,0x100`
-export const HUNTER_COAST_REAIM_AT = 0x1b00;        // CS:0x9E8D — 12 ticks past the sentinel
+export const HUNTER_COAST_REAIM_AT = 0x1b00;        // entry 0 (cl=9) — 12 ticks past sentinel
+/* CS:0x9E7D-0x9E8D: cl = 9, 8, 7 -> 0x1B00 (12t), 0x1700 (8t), 0x1300 (4t). */
+export const HUNTER_COAST_REAIM_TABLE = Object.freeze([0x1b00, 0x1700, 0x1300]);
 const signed16 = (v) => (v << 16) >> 16;
 const decayToZero = (v) => (v > 0 ? v - 1 : v < 0 ? v + 1 : 0);   // CS:0x9EC2-0x9EDA
 
@@ -1333,11 +1340,12 @@ const decayToZero = (v) => (v > 0 ? v - 1 : v < 0 ? v + 1 : 0);   // CS:0x9EC2-0
  * @returns {boolean} true the ONE tick the tag flips positive — no motion or
  *   drag applies on that same tick (CS:0x9E94's own "search from next tick").
  */
-export function stepHunterCoast(p) {
+export function stepHunterCoast(p, entryIdx = 0) {
   const dir = signed16(p.dir);
   if (dir >= HUNTER_COAST_SENTINEL) {                       // CS:0x9EA8
     const next = dir + HUNTER_COAST_TICK;                    // CS:0x9E74
-    if (next < HUNTER_COAST_REAIM_AT) { p.dir = next & 0xffff; return false; }   // CS:0x9E8D
+    const reaimAt = HUNTER_COAST_REAIM_TABLE[entryIdx % 3];
+    if (next < reaimAt) { p.dir = next & 0xffff; return false; }   // CS:0x9E8D
     p.dir = 0;                                                // CS:0x9E94
     p.tag = -p.tag;                                           // CS:0x9E99
     return true;
@@ -1430,8 +1438,9 @@ export function stepHunterArray(area, st, targets, cam, opts = {}) {
    * is ever meaningful to the shared damage grid. */
   const cullAndStamp = (p) => {
     const sx = p.x - cam.x, sy = p.y - cam.y;
-    if (sx <= HUNTER_CULL.xMin || sy <= HUNTER_CULL.yMin
-        || sx >= HUNTER_CULL.xMax || sy >= HUNTER_CULL.yMax) return;  // CS:0x9FB3-9FC6 — skip, NOT despawn
+    /* CS:0x9FB3-0x9FC6: inclusive [-16, 320] x [-16, 192]. */
+    if (sx < HUNTER_CULL.xMin || sy < HUNTER_CULL.yMin
+        || sx > HUNTER_CULL.xMax || sy > HUNTER_CULL.yMax) return;  // skip, NOT despawn
     if (!grid || !weapon) return;
     const style = DRAW_STYLES[weapon.drawStyle];
     if (!style) return;
@@ -1453,7 +1462,7 @@ export function stepHunterArray(area, st, targets, cam, opts = {}) {
     const p = area[i];
     if (!p || p.tag === 0) continue;                    // CS:0x9EFA
     if (p.tag < 0) {                                      // CS:0x9EFA `js 0x9e9e`
-      if (stepHunterCoast(p)) reAimed++; else coasting++;
+      if (stepHunterCoast(p, i)) reAimed++; else coasting++;
       cullAndStamp(p);
       continue;
     }
@@ -1474,5 +1483,6 @@ export function stepHunterArray(area, st, targets, cam, opts = {}) {
     moved++;
     cullAndStamp(p);
   }
+  if (weapon) weapon.frame = (weapon.frame + 1) & 3;      // CS:0x9FFF-0xA002
   return { moved, stamped, noTarget, coasting, reAimed, brokeBlocks, hits };
 }

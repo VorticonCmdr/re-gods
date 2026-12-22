@@ -41,10 +41,11 @@ import { spriteForType, parseObjectCategories, sortForDraw, isDeadType,
          isUnstamped, OBJECT_SLOTS, activationBox, buildDrawSequence,
          activateObjects, insertSpawned, newActivationGate, activationDue,
          stepObjectFall, isFallEligible, dropCarriedItem,
-         ObjectAnimClock, animatedObjectSprite, category5Draws, allocObject } from './game/objects.js';
+         ObjectAnimClock, animatedObjectSprite, animatedObjectYOffset,
+         triggerChest118Hoard, category5Draws, allocObject } from './game/objects.js';
 import { parseObjectRecords, Score, Purse, TreasureBurst,
          INVENTORY_EMPTY } from './game/treasure.js';
-import { CONSUMABLES, WEAPON_ARCS, INVULN_TICKS_SPAWN, handlerSfx } from './game/consumables.js';
+import { CONSUMABLES, WEAPON_ARCS, INVULN_TICKS_SPAWN, InvulnAura, handlerSfx } from './game/consumables.js';
 import { Starburst, SPRITE_BASE as SB_SPRITE, SPAWN_SFX, setStarburstGravityPhase } from './game/starburst.js';
 import { Destructibles } from './game/destructible.js';
 import { resetWeaponArc, setWeaponArc, projectileSprite, FIRE_SFX,
@@ -56,13 +57,13 @@ DEATH_SPRITE_BASE, DEATH_FRAMES, stealAttemptB, stepCarriedItemB,
 groupRewardPosition, SFX_MATERIALISE } from './game/entity.js';
 import { EntityA, CLASS_TABLES_A, spriteForEntityA, EST as ESTA,
 groupRewardPositionA,
-isDyingA, DEATH_SPRITE_BASE_A, DEATH_FRAMES_A, stepCarriedItem, sysAFireTimers } from './game/entity-a.js';
-import { VERDICT_NONE } from './game/pathfind.js';
+isDyingA, DEATH_SPRITE_BASE_A, DEATH_FRAMES_A, stepCarriedItem, stepAnimation, sysAFireTimers } from './game/entity-a.js';
+import { VERDICT_NONE, stealGate } from './game/pathfind.js';
 import { runSearch } from './game/pathfind-producers.js';
 import { GodsRandom } from './game/random.js';
 import { decodeStatusPanel, PANEL_Y0 as STATUS_PANEL_Y0 } from './game/status-panel.js';
 import { stepHealthBarShimmer, drawHealthBar, GUARDIAN_BAR, GUARDIAN_BAR_X, guardianBarValue } from './game/health-bar.js';
-import { sliceDigitFrames, clampMoneyForDisplay, drawScore, drawMoney, drawLives } from './game/hud-digits.js';
+import { sliceDigitFrames, clampMoneyForDisplay, drawScore, drawMoney, drawLives, ScoreMilestones } from './game/hud-digits.js';
 import { LeverToggle, SFX_LEVER_TOGGLE } from './game/levers.js';
 import { KillSmoke } from './game/kill-smoke.js';
 import { Sparkles } from './game/sparkle.js';
@@ -100,7 +101,7 @@ import { stepHeroFrame, stepCreatureDamage, targetGateOpen } from './game/frame.
 import { DamageGrid, damageForTag, despawnConsumedHit } from './game/collision.js';
 import { parseWeapons, hitBonus, dsWeaponTotal } from './game/weapons.js';
 import { pickUpWeapon } from './game/pickup.js';
-import { scanZones, unpackTeleportDest,
+import { scanZones, unpackTeleportDest, portalSpriteForWorld,
          ZONE_TELEPORT, ZONE_EXIT, advanceWorld,
          clearNonPotionInventory, generatePassword, passwordSlotForWorld,
          passwordWorldForSlot, passwordToString, PASSWORD_SLOTS } from './game/zones.js';
@@ -111,7 +112,7 @@ import { TitleMenu, PasswordEntry, NameEntry, HiscoreTable, HISCORE_TABLE_TICKS,
 import { DEFAULT_TABLE, encodeScoreBytes, rankOf, insertAt, bcdToNumber } from './formats/hiscores.js';
 import { decodeJoyRecording } from './formats/joy.js';
 import { CYCLE, JOYG_SHOWCASE_SPAWN, JOYG_SHOWCASE_LOADOUT, fileNameFor, nextState } from './game/attract.js';
-import { ShopScreen, BUY_CONFIRM_SFX, MONEY_TICK_SFX, MOVE_SFX as SHOP_MOVE_SFX } from './game/shop.js';
+import { ShopScreen, midLevelShopRoster, BUY_CONFIRM_SFX, MONEY_TICK_SFX, MOVE_SFX as SHOP_MOVE_SFX } from './game/shop.js';
 import { Intro, buildIntroAssets } from './game/intro.js';
 import { TallyScreen, CHA_CHING_SFX, tallyFanfareSfx } from './game/tally.js';
 import { WebAudioBus } from './audio/audio-bus.js';
@@ -208,10 +209,11 @@ async function loadLevel(key) {
    * record straight into the 10-byte runtime descriptor, so +6 — the VALUE —
    * is what the treasure award at CS:0x18A8 pays out. */
   const objValues = parseObjectRecords(objRaw).map((r) => r.value);
-  /* Record +0 (big-endian) is the runtime descriptor's SPRITE, the key the
-   * object walk's category-4 arm dispatches on (CS:0x1B5B / 0x1C77). */
+  /* CS:0x2234 (`sub_2234`) unconditionally stamps 0xAA + type (170 + type) into
+   * every runtime object descriptor's sprite word, overwriting POBJECTS.004's
+   * raw +5 file shift so World 4 type-130 spikes stay 0x12C (not Cf40). */
   const objSprites = Array.from({ length: objRaw.length / 48 | 0 },
-    (_, t) => (objRaw[t * 48] << 8) | objRaw[t * 48 + 1]);
+    (_, t) => 0xaa + t);
   /* The SAME file read a third way: its 132 name/description pairs are the
    * front of the `DS:0x1fc6` string arena every in-level message reads its
    * words out of (game/text-arena.js). The 40 PALFILS hint strings are
@@ -769,16 +771,19 @@ const guardianTables = {
     messages: lvl.map.messages,
     categoryOf: (type) => lvl.cats[type],
     inventory: inv,
-    /* A DETACHED copy — see act10's note. The live arsenal is disarmed
-     * through the hook below, not by writing into this array. */
-    weaponSlots: ars.slots.map((sl) => sl.weapon),
-    clearWeaponSlot: (i) => { ars.slots[i].weapon = INVENTORY_EMPTY; },
+    /* Refreshed from live `arsenal.slots` before `events.step()` (CS:0x3E3F).
+     * Disarming uses Arsenal's `-1` empty convention (+ null state) so
+     * `arsenal.step()` never indexes `this.weapons[65535]`. */
+    weaponSlots: ars.slots.map((sl) => (sl.weapon < 0 ? 0xffff : sl.weapon)),
+    clearWeaponSlot: (i) => { ars.slots[i].weapon = -1; ars.slots[i].st = null; },
     /* Without this, `makeActionContext`'s own default `sfx: () => {}` (a
      * deliberately silent no-op for tests) is what every ACT0/2/3/6/7/8/9
      * handler's `ctx.sfx(SFX.XXX)` call would reach here too — the exact
      * "recorded as already ported, actually never wired" trap this project's
      * own memory already flags for the message-line subsystem. */
     sfx: (id) => audio.play(id),
+    /* CS:0x3A30: selector-3 trigger messages submit at priority 0x32 (50). */
+    showMessage: (msg) => { if (msg) messages.post(msg, PRIORITY.trigger); },
     /* Same allocator the treasure burst uses — CS:0x38D7 first-fit, with the
      * 200-slot ceiling measured against what is actually live. */
     alloc: () => {
@@ -849,7 +854,7 @@ let guardianMusic = false;      // DS:0x38A == 2: CS:0x0529 skips a second guard
    * starts the aura's loop (CS:0x62C8 -> 0xA90B, then CS:0x62CC). */
   const takeTimedEffect = (effect, result) => {
     if (!result || typeof result.ticks !== 'number') return;
-    if (effect === 'invulnerable') { fx.invuln = result.ticks; audio.play(INVULN_LOOP_SFX); }
+    if (effect === 'invulnerable') { fx.invuln = result.ticks; aura.start(); audio.play(INVULN_LOOP_SFX); }
     else if (effect === 'freeze') fx.freeze = result.ticks;
     else if (effect === 'giantJump') fx.giantJump = result.ticks;
   };
@@ -1000,6 +1005,9 @@ const SHOP_EXIT_MUSIC_DELAY = 5;
    * SHORT one: CS:0x085D calls the same helper then subtracts 170. */
   let fx = { invuln: 0, freeze: 0, giantJump: 0, lives: 2,
              arc: 0, shop: false, stateMachineSuspended: false };
+  const aura = new InvulnAura();
+  let lastAuraFx = [];
+  const milestones = new ScoreMilestones(1);
   /* CS:0x3b4 — the health bar's own filled-segment shimmer phase (game/
    * health-bar.js). A genuine persistent global in the original (no writer
    * ever resets it on level load or restart), so it lives here beside
@@ -1014,6 +1022,7 @@ const SHOP_EXIT_MUSIC_DELAY = 5;
    * to track here any more (an earlier pass's own `gameOverState`,
    * superseded now that the screens it stood in for are real). */
   let deathSeq = null, lastDeathBurstFx = [];
+  let chest118Triggered = false;   // DS:0x0360 — one-shot World 3B hoard latch
   /* The tick after a respawn is the original's CS:0x921B, the alternate tick
    * body CS:0x08F5 calls (drawn behind the blanked palette, then faded in).
    * It is a whole tick (tape poller, player, guardian hook and driver ...)
@@ -1057,6 +1066,7 @@ const SHOP_EXIT_MUSIC_DELAY = 5;
   let lastKillSmokeFx = [];
   let lastBlastFx = [];
   let lastSparkleFx = [];
+  let lastTriggerSparkFx = null;   // CS:0x402B-0x40BF: ACT0/ACT1 7-frame spawn sparkle (sprites 80..86)
 let lastDropFx = [];
   /* CS:0x0495-0x04A1 — the real boot state: all 4 slots empty. Keys now
    * enter through CROUCH + FIRE (CS:0x6069 -> game/pickup.js's `scanForKey`/
@@ -1112,6 +1122,16 @@ let lastDropFx = [];
    * `CS:0x4609` reached through the pickup dispatcher — the generic
    * name/description/value message, gated and de-duplicated.
    */
+  function checkScoreMilestones({ exitPending = false } = {}) {
+    const r = milestones.check(score.value, { exitPending });
+    if (r.extraLife) {
+      fx.lives++;
+      audio.play(r.extraLife.sfx);
+      messages.post(r.extraLife.message, r.extraLife.priority);
+    }
+    return r.bonusGem;
+  }
+
   function postObjectMessage(type) {
     if (!level.textPool) return;
     /* `shopActive` is false because this port has no shop screen; that makes
@@ -1406,9 +1426,10 @@ let lastDropFx = [];
               level.map.planeB);                                      // CS:0x0873-0x08BD
             player.teleportTo(pos.x, pos.y);                         // CS:0x08D6-0x08E6 (state 4)
             player.fallDamage = 0;                                   // CS:0x08E0, teleportTo doesn't touch this
-            if (camScript.mode === 0) cam = cameraForSpawn(pos.x, pos.y);   // CS:0x08C5 skips it while DS:0x32 is set
+            if (camScript.mode === 0) cam = cameraForSpawn(pos.x, pos.y, cam.lev3aLatch);   // CS:0x08C5 skips it while DS:0x32 is set; CS:0x21B5 preserves DS:0x3D5
             forceActivation();                                       // CS:0x08EB -> 0x1196
             fx.invuln = INVULN_TICKS_SPAWN;                          // CS:0x0860
+            aura.start();                                            // CS:0x085D -> 0xA90B
             /* CS:0x08EE-0x0921: the music drops to volume 1 (export 8), the
              * level-start sound plays, and it fades back up (export 9) to the
              * level volume (CS:0x0370) — also inside a guardian fight. */
@@ -1676,9 +1697,14 @@ let lastDropFx = [];
        * regardless, which would silently re-close the shop's gate 2 the
        * moment the player left and re-entered any shop, even without the
        * familiar ever dying. Carried across explicitly instead. */
+      const carriedTarget = health.target;
       const carriedFamiliar = { energy: health.familiarEnergy,
         power: health.familiarPower, wings: health.familiarWings };
       health = new Health();
+      /* CS:0x8DD3/0x8E16: only a new game (fullRestart / enterAttractState)
+       * resets health.target to 24; an ordinary level transition preserves
+       * health.target and only resets health.bar to 1. */
+      health.target = carriedTarget;
       health.familiarEnergy = carriedFamiliar.energy;
       health.familiarPower = carriedFamiliar.power;
       health.familiarWings = carriedFamiliar.wings;
@@ -1696,7 +1722,7 @@ let lastDropFx = [];
        * Power table; `fullRestart()` is the one place arsenal is actually
        * rebuilt from scratch, mirroring CS:0x914c's own two callers being
        * full restarts, never a level transition. */
-      arsenal.reloadWorld(level.weapons);
+      arsenal.reloadWorld(level.weapons, key[1] === 'A' ? 0 : 1);
       events.actionCtx = buildActionCtx(level, inventory, arsenal);
       equipFromUI();
       grid.clear();
@@ -1709,14 +1735,17 @@ let lastDropFx = [];
       burst = new TreasureBurst(sharedRandom); opened = 0; lootLanded = 0;
       starburst = new Starburst(sharedRandom);
       starburst.onSpawn = () => audio.play(SPAWN_SFX);      // CS:0xA4B1
-      /* CS:0x69B1/0x8E40 restore every broken block, then clear the queue. */
-      if (blocks) blocks.restoreAll(level.map.planeA, level.map.planeB);
+      /* CS:0x2A37 (`call 75E1h`): clear the previous level's broken-block
+       * restore list BEFORE loading the new map, never stamp old coordinates
+       * onto the newly loaded level's planes. */
       blocks = new Destructibles(level.world);
+      chest118Triggered = false;   // DS:0x0360
       /* CS:0x8EC2 and its three siblings free all four DS:0x8c3c slots on a
        * level load, so a puff never survives into the next level. */
       killSmoke.clear(); lastKillSmokeFx = [];
       /* CS:0x8E3A `call 0x1221` — the level load frees all ten sparkles. */
       sparkles.clear(); lastSparkleFx = [];
+      lastTriggerSparkFx = null;
       /* CS:0x8E52 -> 0x8B4A -> 0x7F48 — disarm the drop walker, free its pool. */
       fallingDrops.clear(); lastDropFx = [];
       /* A level change is not a restart, so lives carry; the timers do not.
@@ -1726,7 +1755,9 @@ let lastDropFx = [];
        * (CS:0x62C8) call the aura's start, CS:0xA90B. [PROVEN] live: at a
        * world-2 level entry's CS:0x0126, DS:0x172 = 0, DS:0x19C = 0xFFFF. */
       fx = { ...fx, invuln: 0, freeze: 0, giantJump: 0,
-             arc: 0, shop: false, stateMachineSuspended: false };
+             shop: false, stateMachineSuspended: false };
+      aura.reset(); lastAuraFx = [];
+      stealGate.active = false;   // DS:0x03CD
       /* CS:0x8CEB/0x8D06/0x8D0C: [0x35D] = 0, the walker off, [0x363] = -1;
        * the level load itself resets DS:0x38A (CS:0x2BFB). */
       shopkeeper.reset(); shopSpritesIn = false; lastShopkeeperFx = null;
@@ -1738,7 +1769,6 @@ let lastDropFx = [];
        * are mutually exclusive events), but defensive: a level switch while
        * a death/game-over is in flight should not leave a stale one behind. */
       deathSeq = null; lastDeathBurstFx = []; gameOverFade = null;
-      resetWeaponArc();
       wireSpawn();
       cam = camInit(spawn);
       familiar.place(spawn, health.familiarEnergy);             // CS:0x8C56
@@ -1890,22 +1920,26 @@ let lastDropFx = [];
         case 'sublevelB': await enterSublevelB(); break;
         case 'genPassword': break;               // done in startProgressTally, see there
         case 'poolReset':
-          /* FUN_1000_6992 (bit 9). The original re-runs a chunk of
-           * FUN_1000_8c34's own level-init sequence: destructible blocks,
-           * System-A's entity-group runtime, and several small hazard-pool
-           * clears. The destructible-block restore/clear pair in THAT
-           * sequence is gated `world != 3`; it is left untouched here. What
-           * genuinely resets: System-A's entity-group runtime (the same
-           * three-structure mirror of FUN_1000_de6f the teleport-zone branch
-           * uses), the line-hazard pool (FUN_1000_dbfb) and the pickup
-           * sparkles (CS:0x69A4 -> 0x1221, game/sparkle.js). A "spawn flash"
-           * pool at DS:0xac90 has no port-side module yet; the world-2 nest
-           * pool (DS:0xcfcc) is not reset here either. */
-          slotsA = new GroupSlots(); groupRtA = new GroupRuntimesA();
-          groupsA = [];
-          enemiesA = [];
-          lineHazards = new LineHazards();
-          sparkles.clear(); lastSparkleFx = [];      // CS:0x69A4 `call 0x1221`
+          /* FUN_1000_6992 (CS:0x6992-0x69D5, bit 9): reset all 12 runtime pools. */
+          patGroups.clear(); lastPatFx = [];                 // sub_9026
+          selectorTwo.clear(); lastSelectorTwoFx = [];       // sub_9026 + 0xB263 rockfall
+          flashPool.reset();                                 // 0xB0C3
+          lineHazards = new LineHazards(); lastLineHazardFx = null;   // 0xDBFB
+          sparkles.clear(); lastSparkleFx = [];              // 0x1221
+          lastTriggerSparkFx = null;
+          lineBarriers.clear();                              // barrier_pool_reset
+          if (level.world !== 3 && blocks) {                 // 0x69AA-0x69B4
+            blocks.restoreAll(level.map.planeA, level.map.planeB);
+          }
+          blocks = new Destructibles(level.world); lastBlockFx = [];
+          statues.clear(); lastStatueFx = [];                // 0x7E58
+          ce64Spits.clear(); lastSpitFx = [];                // 0x80F7
+          ce64Creatures.clear(); lastCe64Fx = [];            // 0x7F45
+          nests.clear(); lastNestFx = [];                    // 0x8661
+          brood.clear(); lastBroodFx = [];                   // 0x8661
+          slots = new GroupSlots(); groupsB = []; enemies = [];       // 0xDE34
+          slotsA = new GroupSlots(); groupRtA = new GroupRuntimesA();   // sub_DE6F
+          groupsA = []; enemiesA = [];
           break;
         case 'clearKeys': clearNonPotionInventory(inventory, level.cats); break;   // FUN_1000_6ad4
         case 'reshutDoors':                                                          // CS:0x6AD0 -> 0x41BC
@@ -1948,6 +1982,7 @@ let lastDropFx = [];
     difficulty = key[0] === '4' ? 1 : 0;
     fx.lives = 2;                       // CS:0x8DD9's own starting value
     purse = new Purse(); score = new Score();          // CS:0x0487/0x8D91
+    milestones.reset(+key[0] || 1);                    // CS:0x8D9D-0x8DCD
     inventory = [INVENTORY_EMPTY, INVENTORY_EMPTY, INVENTORY_EMPTY, INVENTORY_EMPTY]; // CS:0x0498/0x8D80
     /* CS:0x8D73/0x8D78 — the selector and its pending copy, in the same
      * [0x391]-gated block (CS:0x8D58) as the score and inventory: a new game
@@ -1964,8 +1999,10 @@ let lastDropFx = [];
      * below now CARRIES the familiar's state forward across an ordinary
      * level change (see its own comment), so a full restart has to clear
      * it explicitly here instead, the same asymmetry as arsenal above. */
+    health = new Health();                             // CS:0x8DD3 (target = 24)
     health.familiarEnergy = -1; health.familiarPower = 0; health.familiarWings = 0;
     familiar.reset();                                            // CS:0xC440, no burst ([0x391])
+    resetWeaponArc(); fx.arc = 0;                                // CS:0x8DDC -> 0x95B5
     deathSeq = null; lastDeathBurstFx = []; paused = false; gameOverFade = null;
     await switchLevel(key);             // CS:0x914c's own two callers both fall into world 1
   }
@@ -1991,7 +2028,7 @@ let lastDropFx = [];
     purse = new Purse();
     inventory = [INVENTORY_EMPTY, INVENTORY_EMPTY, INVENTORY_EMPTY, INVENTORY_EMPTY];
     arsenal = new Arsenal(level.weapons);
-    resetWeaponArc();                                             // CS:0x95B5
+    resetWeaponArc(); fx.arc = 0;                                 // CS:0x95B5
     health.familiarEnergy = -1; health.familiarPower = 0; health.familiarWings = 0;
     familiar.reset();                                            // CS:0xC440, no burst ([0x391])
     inventoryPanel.selector = inventoryPanel.pending = 3;         // CS:0x048F / 0x0492
@@ -2033,14 +2070,15 @@ let lastDropFx = [];
    * `0x25c` path — with every gate open and a full purse, world 3/4's own
    * 21/23-entry raw lists both exceed 17, so the single cheapest survivor
    * silently drops). */
-  const SHOP_CONSUMABLES_WORLD_3_4 = [
-    0, 2, 3, 35, 36, 37, 38, 39, 40, 41, 42, 44, 51, 52, 53, 70, 71, 72,
+  /* Verbatim SS:0x50EE (World 3, 21 entries) and SS:0x5148 (World 4, 23 entries)
+   * verified byte-for-byte in game/GAME.EXE (offsets 149070 / 149160). Order
+   * matters for equal-priced items so cell positions match DOS. */
+  const SHOP_ROSTER_WORLD_3 = [
+    0, 38, 197, 40, 35, 41, 36, 42, 194, 198, 37, 39, 2, 3, 44, 51, 52, 53, 70, 71, 72,
   ];
-  /* Weapon ids, per world — fireball/throwing star/spear for world 3,
-   * fireball/spear/axe/hunter/mace for world 4 (`docs/shop.md`'s own
-   * roster-source table, `UNKNOWN_shop_roster_source` CLOSED). */
-  const SHOP_ROSTER_WORLD_3 = [...SHOP_CONSUMABLES_WORLD_3_4, 194, 197, 198];
-  const SHOP_ROSTER_WORLD_4 = [...SHOP_CONSUMABLES_WORLD_3_4, 194, 198, 199, 200, 202];
+  const SHOP_ROSTER_WORLD_4 = [
+    194, 198, 199, 200, 202, 0, 2, 3, 35, 36, 37, 38, 39, 40, 41, 42, 44, 51, 52, 53, 70, 71, 72,
+  ];
 
   const shopRosterForWorld = (world) => (
     world === 2 ? SHOP_ROSTER_WORLD_2.slice()
@@ -2092,14 +2130,19 @@ let lastDropFx = [];
       purse = new Purse();
       purse.add(SHOP_STARTING_MONEY);                           // CS:0x0643 sets it, not adds
     }
-    events.actionCtx.timer = 0;                                 // CS:0x6B21, the shop entry
+    events.actionCtx.shopSummon = false;                        // CS:0x6C30 — DS:0x361 cleared on shop UI
     shopIterAcc = 0;
     shopScreen = new ShopScreen({
       prices: level.objValues,
-      roster: shopRosterForWorld(world),
+      roster: midLevel ? midLevelShopRoster(world, shopkeeper.visits) : shopRosterForWorld(world),
       inventory,
+      selectedSlot: inventoryPanel.selector,                    // CS:0x6F4B DS:0x0366
       state: { health, arsenal, lives: fx.lives },
       purse,
+      onRefused: (text, priority) => {
+        messages.barrier = 0;                                   // CS:0x6F6F
+        messages.post(text, priority);
+      },
       /* The same copy-back as a pickup's (see takeTimedEffect): the extra
        * life (type 42, in every shop roster) counts from the real lives. */
       onConsumable: (effect, result) => {
@@ -2108,6 +2151,7 @@ let lastDropFx = [];
       },
       onDone: () => {
         uiState = 'game'; shopScreen = null; paused = false;
+        events.actionCtx.shopSummon = false;                    // CS:0x6C30 — DS:0x361 cleared on exit
         /* CS:0x6D7B-0x6D87: the LEV3A camera latch's nudge is paid back. */
         if (cam.lev3aLatch) { cam.lev3aLatch = false; cam.y += 0x20; }
         /* CS:0x6D97: the shop exit always reloads PSTATUS. */
@@ -2200,10 +2244,13 @@ let lastDropFx = [];
          * forward and only clears familiar/health if this code already has. */
         fx.lives = 2;
         purse = new Purse(); score = new Score();
+        milestones.reset(entry.world);                    // CS:0x8D9D-0x8DCD
         inventory = [INVENTORY_EMPTY, INVENTORY_EMPTY, INVENTORY_EMPTY, INVENTORY_EMPTY];
         inventoryPanel.selector = inventoryPanel.pending = 0;   // CS:0x8D73 / 0x8D78, [0x391] set
+        health = new Health();                                       // CS:0x8DD3
         health.familiarEnergy = -1; health.familiarPower = 0; health.familiarWings = 0;
         familiar.reset();                                            // CS:0xC440, no burst ([0x391])
+        resetWeaponArc(); fx.arc = 0;                                // CS:0x8DDC -> 0x95B5
         deathSeq = null; lastDeathBurstFx = []; paused = false; gameOverFade = null;
         difficulty = 0;                                   // CS:0x2E09 [0x391]=1 -> CS:0x8D62 (worlds 1-3)
         await switchLevel(levelKeyFor(entry.world, 1));   // sublevel B — JOYG_SUBLEVEL
@@ -2230,6 +2277,7 @@ let lastDropFx = [];
         for (const { weapon, count } of JOYG_SHOWCASE_LOADOUT[entry.n]) {
           for (let i = 0; i < count; i++) pickUpWeapon(arsenal, weapon);
         }
+        events.actionCtx = buildActionCtx(level, inventory, arsenal);
         uiState = 'game';
       }
       attract = { state, tape: { ticks, cursor: 0 } };
@@ -2256,6 +2304,7 @@ let lastDropFx = [];
     attract = null;
     uiState = 'menu';
     passwordEntry = null; nameEntry = null; hiscoreTable = null;
+    shopScreen = null; tallyScreen = null; paused = false;
     idleTicks = 0; idleCycles = 0;
     /* Port-only exit (a real key mid-demo): a joyg segment may have loaded a
      * world's or the shop's music, so put the title's back (CS:0x2C82). */
@@ -2381,7 +2430,7 @@ let lastDropFx = [];
    * cycles" gate, not proof of what resets the counter mid-count. */
   let idleTicks = 0, idleCycles = 0;
   const IDLE_TICKS_THRESHOLD = 100;     // CS:0x2CF7 `cmp [0x11e],100`
-  const IDLE_CYCLES_THRESHOLD = 3;      // CS:0x2CB3 `cmp [0x3d7],3`
+  const IDLE_CYCLES_THRESHOLD = 2;      // CS:0x2CB3 `cmp [0x3d7],3` -> 2 hiscore shows then attract
   /* CS:0x2CBA `cmp [0x384],2 / jl` — hard-disk install only; this port
    * always models one (see hiscoreEntries' own header above), so the
    * attract cycler is always reachable, matching a real installed copy. */
@@ -2548,12 +2597,17 @@ let gameOverFade = null;   // null | { snapshot, palette, start, next: 'name-ent
     if (paused) { paused = false; e.preventDefault(); return; }
     if (e.code === 'Escape') {
       paused = false;
+      tallyScreen = null; shopScreen = null;
       quitFade = { snapshot: renderer.buf.slice(), palette: level.palette, start: performance.now() };
       uiState = 'quitting';
       e.preventDefault();
       return;
     }
-    if (e.code === 'KeyP') { paused = true; e.preventDefault(); return; }
+    if (e.code === 'KeyP') {
+      if (!tallyScreen && !shopScreen) paused = true;
+      e.preventDefault();
+      return;
+    }
     const k = KEYMAP[e.code]; if (k) { input[k] = true; e.preventDefault(); }
     /* CS:0x0943's own game-over sequence exits into the title/attract-mode
      * system — now REAL (see the death/game-over block below and game/
@@ -2681,7 +2735,7 @@ let gameOverFade = null;   // null | { snapshot, palette, start, next: 'name-ent
             if (shopScreen?.moved) audio.play(SHOP_MOVE_SFX);   // EXIT's onDone nulls it
             if (shopScreen?.moneyTicked) audio.play(MONEY_TICK_SFX);   // CS:0x718B
             if (purchase && !purchase.refused) audio.play(BUY_CONFIRM_SFX);
-            if (purchase && !purchase.refused && purchase.rank !== undefined) {   // CS:0x6F32, the handler
+            if (purchase && !purchase.refused && purchase.rank !== undefined && !purchase.storedInInventory) {   // CS:0x6F32, the handler
               const hid = handlerSfx(CONSUMABLES[purchase.rank], health);
               if (hid) audio.play(hid);
             }
@@ -2714,11 +2768,14 @@ let gameOverFade = null;   // null | { snapshot, palette, start, next: 'name-ent
        * while uiState stays 'game' throughout this sequence. */
       if (tallyScreen) {
         const award = tallyScreen.step(input.fire);
-        if (award) purse.add(award);
+        if (award) {
+          score.add(award);                                       // CS:0x6750 -> 0x0C80 (BCD score, not money)
+          checkScoreMilestones({ exitPending: true });            // CS:0x6753 -> hud_draw_score -> loc_0CE5
+        }
         /* `sfxPending` is reset to false at the TOP of every step() call
          * (tally.js), so this reads as a fresh, single-tick latch — safe to
          * play once here without a separate "already played" guard. */
-        if (tallyScreen.sfxPending) audio.play(CHA_CHING_SFX);
+        if (tallyScreen.sfxPending) audio.play(tallyScreen.sfxId || CHA_CHING_SFX);
         if (tallyScreen.done) tallyScreen.onDone();
         return;
       }
@@ -2744,7 +2801,7 @@ let gameOverFade = null;   // null | { snapshot, palette, start, next: 'name-ent
             if (shopScreen?.moved) audio.play(SHOP_MOVE_SFX);   // EXIT's onDone nulls it
             if (shopScreen?.moneyTicked) audio.play(MONEY_TICK_SFX);   // CS:0x718B
             if (purchase && !purchase.refused) audio.play(BUY_CONFIRM_SFX);
-            if (purchase && !purchase.refused && purchase.rank !== undefined) {   // CS:0x6F32, the handler
+            if (purchase && !purchase.refused && purchase.rank !== undefined && !purchase.storedInInventory) {   // CS:0x6F32, the handler
               const hid = handlerSfx(CONSUMABLES[purchase.rank], health);
               if (hid) audio.play(hid);
             }
@@ -2774,8 +2831,6 @@ let gameOverFade = null;   // null | { snapshot, palette, start, next: 'name-ent
           idleTicks++;
           if (idleTicks >= IDLE_TICKS_THRESHOLD) {
             idleTicks = 0;
-            idleCycles++;
-            if (idleCycles >= IDLE_CYCLES_THRESHOLD) { startAttract(); return; }
             hiscoreTable = new HiscoreTable(hiscoreEntries);
             uiState = 'hiscore-table';
             return;
@@ -2845,8 +2900,19 @@ let gameOverFade = null;   // null | { snapshot, palette, start, next: 'name-ent
         if (hiscoreTable.step(input)) {
           hiscoreTable = null;
           if (attract) { enterAttractState(nextState(attract.state)); return; }   // CS:0x2D07 `jmp 0x2caf`
+          if (titleLoopOnMenu) {
+            titleLoopOnMenu = false;
+            idleTicks = 0; idleCycles = 0;
+            titleMenu.cursor = 0;
+            uiState = 'menu';
+            enterTitleLoopMusic();                                                 // CS:0x0993
+            return;
+          }
+          idleCycles++;
+          if (idleCycles >= IDLE_CYCLES_THRESHOLD) { startAttract(); return; }     // CS:0x2CB3 -> 0x2DA6
+          idleTicks = 0;
+          titleMenu.cursor = 0;                                                    // CS:0x2CC9
           uiState = 'menu';
-          if (titleLoopOnMenu) { titleLoopOnMenu = false; enterTitleLoopMusic(); }  // CS:0x0993
         }
         return;
       }
@@ -2892,7 +2958,7 @@ let gameOverFade = null;   // null | { snapshot, palette, start, next: 'name-ent
        * snapshot, so the hero and the background never skew apart. */
       /* CS:0x01CF -> 0x050C: while DS:0x2D2 counts down, the camera x moves
        * -4 when DS:0x36C is set and +4 otherwise, before this tick's snapshot. */
-      if (camShake > 0 && !rt) { cam.x += tock ? -4 : 4; camShake--; }
+      if (camShake > 0 && !rt && !deathSeq) { cam.x += tock ? -4 : 4; camShake--; }
       cam.snapshot();
       /* CS:0x01E2 `call 0xCC67` and CS:0x01E5 `call [0x286]` — world 4's
        * ending gate (after its guardian died) and rise hook, both before the
@@ -3081,6 +3147,7 @@ let gameOverFade = null;   // null | { snapshot, palette, start, next: 'name-ent
        * after the player). */
       camWasScripted = camScript.mode !== 0;
       camPending = null;
+      player.doubleJump = fx.giantJump > 0;   // CS:0x4F6F / 0x53AD [DS:0x0174]
       let fr = null;
       {
       fr = stepHeroFrame({
@@ -3091,6 +3158,7 @@ let gameOverFade = null;   // null | { snapshot, palette, start, next: 'name-ent
          * before the ACT6 smoke walker CS:0x0239 — its puffs draw this tick). */
         areaKill: (box) => {
           events.actionCtx.objects = level.drawObjects;
+      events.actionCtx.weaponSlots = arsenal.slots.map((sl) => (sl.weapon < 0 ? 0xffff : sl.weapon));
           killCategory4InBox(events.actionCtx, box.x0, box.y0, box.x1, box.y1);
         },
         familiar: { entity: familiar, rng: () => rng.next(),
@@ -3114,7 +3182,7 @@ let gameOverFade = null;   // null | { snapshot, palette, start, next: 'name-ent
          * `level.palfils.levers` is the SAME parsed PALFILS window `events.js`
          * already reads for COND11/12; `leverToggle` mutates it in place, so
          * a level's own trigger conditions see the flip on the very next tick. */
-        levers: level.palfils.levers, leverToggle,
+        levers: level.palfils.levers, leverToggle, leverLocked: !!events.actionCtx.shopSummon,
         panel: inventoryPanel,                     // DS:0x366/0x367, the crouch FIRE tap
         shopkeeper,                                // CS:0x0248 / 0x49AA, the turn and the freeze
         beforePlayer: turretWalkerRet ? clearSelectorTwo : stepSelectorTwo,   // CS:0xC4AA patched 0xAD88 to RET
@@ -3169,6 +3237,7 @@ let gameOverFade = null;   // null | { snapshot, palette, start, next: 'name-ent
       if (fr.keyCollected) {
         $('event').textContent =
           `key ${fr.keyCollected.type} collected (slot ${fr.keyCollected.slot})`;
+        messages.barrier = 0;                                  // CS:0x6123
         postObjectMessage(fr.keyCollected.type);               // CS:0x6128 -> 0x4609
       }
       /* CS:0x615F-0x6197 — the crouch FIRE tap: 0x2831, then the newly
@@ -3177,7 +3246,10 @@ let gameOverFade = null;   // null | { snapshot, palette, start, next: 'name-ent
       if (fr.inventoryCycled) {
         audio.play(0x2831);
         const item = inventory[inventoryPanel.pending];
-        if (item !== INVENTORY_EMPTY) postObjectMessage(item);
+        if (item !== INVENTORY_EMPTY) {
+          messages.barrier = 0;                                // CS:0x6192
+          postObjectMessage(item);
+        }
       }
       /* IDLE + FIRE, CS:0x1045 -> game/levers.js's `LeverToggle`. */
       if (fr.leverToggled) {
@@ -3187,11 +3259,13 @@ let gameOverFade = null;   // null | { snapshot, palette, start, next: 'name-ent
           `lever/switch type ${fr.leverToggled.type} ${on ? 'ON' : 'OFF'}` +
           (leverToggle.animating() ? ' (animating)' : '');
       }
-      if (fr.loot.settled.length) {
-        lastBlockFx = fr.blockFx || [];
+      /* CS:0x01DF (destructible blocks) and CS:0x0212 (starburst) update
+       * every tick unconditionally, independent of chest-loot settling. */
+      lastBlockFx = fr.blockFx || [];
       lastBurstFx = fr.burstFx;
       if (fr.burstFx) sbStamps += fr.burstFx.stamped;
-      lootLanded += fr.loot.settled.length;
+      if (fr.loot.settled.length) {
+        lootLanded += fr.loot.settled.length;
         /* ⚠️ RE-RANK ON INSERT. `sortForDraw` runs once at level load and
          * `alloc` appends, so a settled item would otherwise draw AFTER the
          * weapon pickups — where graphics export 32's three-band partition
@@ -3313,6 +3387,7 @@ let gameOverFade = null;   // null | { snapshot, palette, start, next: 'name-ent
        * which would otherwise leave events.actionCtx.objects pointing at a
        * stale array. */
       events.actionCtx.objects = level.drawObjects;
+      events.actionCtx.weaponSlots = arsenal.slots.map((sl) => (sl.weapon < 0 ? 0xffff : sl.weapon));
       /* plane-B cell -> event record -> selector 2 -> trigger evaluator */
       /* The plane-B probe is the player epilogue's (CS:0x5E9B -> 0x5FAB); the
        * death driver never reaches it. */
@@ -3323,7 +3398,18 @@ let gameOverFade = null;   // null | { snapshot, palette, start, next: 'name-ent
            * These used to default to 0 / empty, which made COND16 ("lives <
            * n") pass and fire PLEV2A's trigger 97 instead of 96 in PJOYL2. */
           health: health.target, lives: fx.lives, score: score.value,
+          exitPending: progress.pending,
           slots3: arsenal.slots.map((s) => (s.weapon < 0 ? 0xFFFF : s.weapon)) }));
+      /* ACT0/ACT1 spawn z-order re-ranking: insertSpawned expects freshly
+       * spawned items to be inserted in draw order rather than left at tail. */
+      if (events.actionCtx.spawned.length) {
+        const fresh = events.actionCtx.spawned.splice(0);
+        const freshSet = new Set(fresh);
+        let list = level.drawObjects.filter((o) => !freshSet.has(o));
+        for (const sl of fresh) list = insertSpawned(list, level.cats, sl);
+        level.drawObjects = list;
+        events.actionCtx.objects = list;
+      }
       if (fired) {
         /* The verb now RUNS (game/trigger-actions.js); `fired.result` says what
          * it did. Doors and gates write the live plane arrays, so the change is
@@ -3357,64 +3443,16 @@ let gameOverFade = null;   // null | { snapshot, palette, start, next: 'name-ent
       const teleportArg = zoneHit && zoneHit.kind === ZONE_TELEPORT ? zoneHit.arg
         : zoneHit && zoneHit.kind === ZONE_EXIT ? null
         : stonePacked;
-      if (teleportArg !== null) {
-        const dest = unpackTeleportDest(teleportArg);
-        player.teleportTo(dest.x, dest.y);
-        /* CORRECTION to an earlier revision of this comment, which claimed
-         * the camera is NOT re-centred on teleport. CS:0x100F, inside
-         * FUN_1000_0fac's teleport-execution tail, is CALL FUN_1000_2189 —
-         * the same level-load/respawn camera-init routine camera.js's
-         * cameraForSpawn() now ports — called unconditionally, right after
-         * [0x17a]/[0x17c] are snapped to the destination. So a teleport in
-         * the original IS a hard cut for the camera too, not a dead-zone
-         * catch-up. See game/zones.js's own header for the two sibling
-         * calls at CS:0x1012/0x1015 (destructible-block restore; the third
-         * still untraced). */
-        cam = cameraForSpawn(dest.x, dest.y);
-          familiar.place(dest, health.familiarEnergy);            // CS:0x0FFC
-        forceActivation();                                       // CS:0x1015 -> 0x1196
-        /* CS:0x1012 — FUN_1000_de6f, `rep stosb` 0x8e8 (2280) bytes at
-         * SS:0x3768: the System-A entity group-RUNTIME array, 10 slots x
-         * 0xe4 bytes, zeroed wholesale. This was a disclosed gap in
-         * game/zones.js's own header ("this port does not reproduce that
-         * yet"). NOT System B — de6f's own literal base is 0x3768, System
-         * A's runtime; System B's is a different array (SS:0x36b4) that
-         * this instruction never touches, so only System-A creatures are
-         * wiped by a teleport.
-         *
-         * This port has no single runtime array to zero — the equivalent
-         * state is spread across three structures (slotsA: per-slot
-         * activation; groupsA: per-group reward-tracking; enemiesA: the
-         * live entities themselves). Zeroing the original's array means a
-         * System-A group's entities are never walked by CS:0xdf39's own
-         * per-frame loop again — they are not merely frozen, they become
-         * permanently unreachable. Every element of enemiesA is pushed
-         * exactly once, alongside a groupsA record, by runSpawnsA() above —
-         * there is no other producer — so clearing all three together is a
-         * complete and faithful mirror of the original's block-clear, not
-         * an approximation of it. */
-        slotsA = new GroupSlots(); groupRtA = new GroupRuntimesA();
-        groupsA = [];
-        enemiesA = [];
-        /* CS:0x1030-0x103F — the teleport tail then runs the respawn tick
-         * CS:0x921B behind a fade (CS:0x359D out, CS:0x3596 in with
-         * SI=0x43E) and jumps back to the loop head (CS:0x1042). The tick
-         * is ported (respawnTick); the palette fade is not, as for every
-         * other fade in this port. */
-        respawnTick = true;
-        $('event').textContent = `${zoneHit ? 'teleport zone' : 'teleport stone'} -> (${dest.x}, ${dest.y})`;
-      } else if (zoneHit && zoneHit.kind === ZONE_EXIT && !transitioning && !tallyScreen) {
-        /* CS:0x0FAC-0x0FDC only sets DS:0x178 (from DS:0xE67C[arg-2]) and
-         * DS:0x36A — the tally and its bit walk run from the main loop's own
-         * pending check (CS:0x02F0, `call 0x6553`), the same path a selector-6
-         * checkpoint takes. See startProgressTally. */
+      if (zoneHit && zoneHit.kind === ZONE_TELEPORT) audio.play(0x193a);   // CS:0x4AB7-0x4ABC
+      /* CS:0x0FAC-0x0FDC only sets DS:0x178/DS:0x36A here; teleport arrival
+       * (CS:0x0324) and the tally screen (CS:0x02F0) are deferred until the
+       * end of the tick, after enemies/shots/hazards/health.chase/cam.update. */
+      if (teleportArg === null && zoneHit && zoneHit.kind === ZONE_EXIT && !transitioning && !tallyScreen) {
         if (!progress.setExit(zoneHit.arg)) {
           $('event').textContent =
             `level exit — arg ${zoneHit.arg} out of range, inert (CS:0x0FC8)`;
         }
       }
-      /* CS:0x02F0 — `cmp byte [0x36a],0 / call 0x6553`. */
-      if (progress.pending && !transitioning && !tallyScreen && !rt) startProgressTally();
 
       /* CS:0x0282 — the nest walker, BEFORE the System-B entity step at
        * 0x0285 (below) and after the CS:0x027F brood gate (game/nest.js's
@@ -3433,6 +3471,9 @@ let gameOverFade = null;   // null | { snapshot, palette, start, next: 'name-ent
         scriptedCameraStep(camPending, camScript);
       }
       const camNow = { x: cam.snapX, y: cam.snapY };
+      /* CS:0x026F -> 0xA931: 4 orbiting invulnerability star orbs stamp tag
+       * 0xFE (10,000 dmg) into the DamageGrid before enemy scans run. */
+      lastAuraFx = fx.invuln > 0 ? aura.step(player, camNow, grid, tock) : [];
       /* CS:0x8997 (nest) / the brood's own call — the full CS:0xA9E4: hero
        * contact (ac59), then, if that did not report, the weapon grid scan
        * (a9ef), whose non-lethal hits draw the spark's two random numbers.
@@ -3455,6 +3496,24 @@ let gameOverFade = null;   // null | { snapshot, palette, start, next: 'name-ent
           null, { rng: () => rng.next(), debris, sfx: (id) => audio.play(id) });
         return proxy.state;
       };
+      /* CS:0x027C -> 0x402B-0x40BF: ACT0/ACT1 7-frame spawn sparkle (sprites
+       * 0x50..0x56 = 80..86), drawn via export 2 centered on the spawned item. */
+      lastTriggerSparkFx = null;
+      if (!gmLate && events.actionCtx.last && events.actionCtx.sparkPhase >= 0) {
+        const sp = events.actionCtx.sparkPhase;
+        const last = events.actionCtx.last;
+        const sprId = last.type >= 0xc0
+          ? (arsenal.weapons[last.type - 0xc0] ? arsenal.weapons[last.type - 0xc0].sprite : 0)
+          : (0xaa + last.type);
+        const f = hero && hero.frames[sprId];
+        const w = f ? f.w : 16, h = f ? f.h : 16;
+        lastTriggerSparkFx = {
+          x: last.x - ((16 + w) >> 1) - camNow.x,
+          y: last.y - ((16 - h) >> 1) - camNow.y,
+          sprite: 0x50 + sp,
+        };
+        events.actionCtx.sparkPhase = sp + 1 >= 7 ? -1 : sp + 1;
+      }
       if (!gmLate) {
         /* CS:0x027F `call 0x894d` — the brood runs BEFORE the nests
          * (CS:0x0282 `call 0x8687`), so children a nest death spawns this
@@ -3480,6 +3539,8 @@ let gameOverFade = null;   // null | { snapshot, palette, start, next: 'name-ent
           shots.fire(s.x, s.y, s.dir, camNow);
         }
         lastNestFx = nestResult.drawn;
+      } else {
+        lastCf40Fx = []; lastBroodFx = []; lastNestFx = [];
       }
 
       /* CS:0x7CBD/0x7B68 — the world-1-sublevel-B awakened statue. `statues`
@@ -3582,6 +3643,18 @@ let gameOverFade = null;   // null | { snapshot, palette, start, next: 'name-ent
        * bottom of the tick; that made a selector-2 divert invisible to the
        * System-B steal probe, which is a divergence, not a simplification. */
       if (objPass) popup.step(dropCarriedIntoWorld);            // CS:0x0209
+      /* CS:0x16D1 -> loc_16F9: one-shot World 3B secret treasure-room hoard
+       * when hero touches sprite 0x118 (type 110). */
+      if (objPass && !chest118Triggered) {
+        for (const o of level.drawObjects) {
+          if (o.type === 110 && triggerChest118Hoard(
+                o, { x: player.x, y: player.y }, health, chest118Triggered,
+                dropCarriedIntoWorld, burst)) {
+            chest118Triggered = true;
+            break;
+          }
+        }
+      }
 
       let statueResult = { popups: [], score: 0, drawn: [] };
       if (!gmLate && !rt) {
@@ -3592,6 +3665,8 @@ let gameOverFade = null;   // null | { snapshot, palette, start, next: 'name-ent
           statueContact, statueScanGrid, tock);
         score.add(statueResult.score);
         lastStatueFx = statueResult.drawn;
+      } else {
+        lastStatueFx = [];
       }
       /* The statue's own kill award (CS:0xBF5F) is NOT drained here: its
        * walker is CS:0x029A, the LAST popup channel in the frame. The drain
@@ -3610,6 +3685,8 @@ let gameOverFade = null;   // null | { snapshot, palette, start, next: 'name-ent
         lastSpitFx = ce64Spits.step(
           camNow, { x: player.x, y: player.y, state: player.stateIndex }, fx.freeze,
           health, grid, decodeTag, ce64Opts).drawn;
+      } else {
+        lastCe64Fx = []; lastSpitFx = [];
       }
 
       /* CS:0x0239 `call 0x3cc7` — ACT6's smoke puffs advance a frame and
@@ -3620,8 +3697,8 @@ let gameOverFade = null;   // null | { snapshot, palette, start, next: 'name-ent
       /* CS:0x0236 `call 0x1280` — the pickup sparkles, one call before the
        * smoke and behind the same DS:0x34 gate (also CS:0x0A0B on death
        * ticks and CS:0x92A4 on the respawn tick, both before 0x3CC7 too). */
-      if (!gm) lastSparkleFx = sparkles.step(camNow);
-      if (!gm) lastKillSmokeFx = killSmoke.step(camNow);        // CS:0x0226 gate
+      if (!gm) lastSparkleFx = sparkles.step(camNow); else lastSparkleFx = [];
+      if (!gm) lastKillSmokeFx = killSmoke.step(camNow); else lastKillSmokeFx = [];        // CS:0x0226 gate
 
       /* The selector-2 walker (below, `stepSelectorTwo`) runs inside
        * stepHeroFrame, before the player (CS:0x0223). On death ticks the
@@ -3669,14 +3746,19 @@ let gameOverFade = null;   // null | { snapshot, palette, start, next: 'name-ent
           slotAWeapon: arsenal.slots[0] ? arsenal.slots[0].weapon : -1,
           hero: { x: player.x, y: player.y, state: player.stateIndex }, health,
           invuln: fx.invuln > 0, sfx: (id) => audio.play(id) });
+      } else {
+        lastDropFx = [];
       }
       if (!gmLate) {
         lastPatFx = patGroups.step(
           camNow, fx.freeze, shots, lineHazards,
-          { x: player.x, y: player.y, state: player.stateIndex }, () => rng.next(), tock, null,
+          { x: player.x, y: player.y, state: player.stateIndex }, () => rng.next(), tock,
+          targetGateOpen(health, arsenal) ? arsenal.targets : null,
           health, grid, decodeTag,
           { invuln: fx.invuln > 0, difficulty, rng: () => rng.next(), debris, score,
             sfx: (id) => audio.play(id), tock36d, drops: fallingDrops });
+      } else {
+        lastPatFx = [];
       }
 
       if (!gmLate) {
@@ -3712,7 +3794,7 @@ let gameOverFade = null;   // null | { snapshot, palette, start, next: 'name-ent
           if (e.spawnTick) { e.spawnTick = false; continue; }
           let verdict = VERDICT_NONE;
           const walking = e.mode === MODE.WALK_L || e.mode === MODE.WALK_R;
-          if (e.alive && walking && (e.x & 0x1c) === 0
+          if (fx.freeze === 0 && e.alive && walking && (e.x & 0x1c) === 0
               && groundBelow(level.map.planeB, e.x, e.y)) {
             const res = runSearch(e, {
               planeB: level.map.planeB,
@@ -3731,7 +3813,7 @@ let gameOverFade = null;   // null | { snapshot, palette, start, next: 'name-ent
           /* CS:0xE659, called BEFORE the mode dispatch for System B (see
            * entity.js's fireB header) — the muzzle/hazard it returns is routed
            * exactly like System A's own stage 6, below. */
-          const muzzleB = e.tick(level.map.planeB, verdict, e.desc);
+          const muzzleB = e.tick(level.map.planeB, verdict, e.desc, fx.freeze > 0);
           playFlash(e);                                    // CS:0xFF53
 
           if (muzzleB && muzzleB.hazard) {
@@ -3760,7 +3842,7 @@ let gameOverFade = null;   // null | { snapshot, palette, start, next: 'name-ent
            * after it, per entity, so the steal also sees PRE-CONTACT state —
            * an entity that is about to take damage this tick still steals
            * normally. */
-          if (e.alive) {
+          if (e.alive && !e.justAlive) {                   // CS:0xEDF4: skip on materialise completion tick
             stealAttemptB(e, markerList.entries, e.desc, { x: cam.snapX, y: cam.snapY },
                            level.drawObjects);
             const carriedB = stepCarriedItemB(e, e.desc, level.world, () => rng.next());
@@ -3788,6 +3870,10 @@ let gameOverFade = null;   // null | { snapshot, palette, start, next: 'name-ent
             { x: player.x, y: player.y }, e.desc,
             () => rng.next(), fx.freeze > 0,
             { x: cam.snapX, y: cam.snapY }, markerList.entries, grid, level.drawObjects, grp);
+          if (e.alive && !e.justAlive) {                   // CS:0xE094 -> loc_E199
+            const recA = CLASS_TABLES_A[level.world]?.[e.cls];
+            if (recA) stepAnimation(e, recA.base);
+          }
           playFlash(e);                                    // CS:0xE322
           if (muzzle && muzzle.hazard) {
             /* CS:0xE5E4 — attackBits 1 throws at a jittered point near the
@@ -3894,6 +3980,7 @@ let gameOverFade = null;   // null | { snapshot, palette, start, next: 'name-ent
         guardianFx = guardianFx.concat(g.moveSpits(gOpts));
       }
       if (!gmLate) guardianFx = [];
+      else flashFx = [];
       /* CS:0x02B1 `call 0xd557` — world 3's corpse gate, on both branches. */
       if (guardianCorpse) guardianFx = guardianFx.concat(guardianCorpse.stepCorpse({ x: cam.snapX, y: cam.snapY }));
       /* CS:0x02D5 `call 0xd9ca` — after a guardian's death, +500 points a tick
@@ -4117,9 +4204,20 @@ let gameOverFade = null;   // null | { snapshot, palette, start, next: 'name-ent
       if (fx.freeze > 0 && !rt) fx.freeze--;
       /* CS:0xA99B-0xA9AA: when the countdown runs out, DS:0x172 := 0 and the
        * aura's loop stops (export 5, id 0x80). */
-      if (fx.invuln > 0 && --fx.invuln === 0) audio.stop(INVULN_LOOP_STOP);
+      if (fx.invuln > 0 && --fx.invuln === 0) {
+        aura.reset(); lastAuraFx = [];
+        audio.stop(INVULN_LOOP_STOP);
+      }
       if (fx.giantJump > 0 && !rt) fx.giantJump--;
       health.chase();
+      if (!rt) {
+        const gem = checkScoreMilestones({ exitPending: progress.pending });   // CS:0x02D8 -> hud_draw_score -> loc_0CE5
+        if (gem) {
+          messages.post(gem.message, gem.priority);
+          popup.spawn(player.x + 8, player.y - 4, gem.popupId, dropCarriedIntoWorld);
+          audio.play(gem.sfx);
+        }
+      }
       /* CS:0x0e15-0x0e24 — one HURT_SFX per bar-descent-start, latched so a
        * multi-frame descent from one hit plays it once, matching tally.js's
        * own `sfxPending` consume-and-reset pattern. */
@@ -4151,6 +4249,22 @@ let gameOverFade = null;   // null | { snapshot, palette, start, next: 'name-ent
             if (hero) overlayGroupSprites(hero, level.world, 'shop').catch((e) => console.error('[shopkeeper] sprites', e));
           },
         });
+      }
+      /* CS:0x02F0 — `cmp byte [0x36a],0 / call 0x6553`. */
+      if (progress.pending && !transitioning && !tallyScreen && !rt) startProgressTally();
+      /* CS:0x0324 — teleport arrival runs at the end of the tick, after
+       * enemies, shots, hazards, health.chase(), and cam.update(). */
+      if (teleportArg !== null) {
+        const dest = unpackTeleportDest(teleportArg);
+        player.teleportTo(dest.x, dest.y);
+        cam = cameraForSpawn(dest.x, dest.y, cam.lev3aLatch);
+        familiar.place(dest, health.familiarEnergy);              // CS:0x0FFC
+        forceActivation();                                       // CS:0x1015 -> 0x1196
+        slotsA = new GroupSlots(); groupRtA = new GroupRuntimesA();
+        groupsA = [];
+        enemiesA = [];
+        respawnTick = true;
+        $('event').textContent = `${zoneHit ? 'teleport zone' : 'teleport stone'} -> (${dest.x}, ${dest.y})`;
       }
       if (rt) for (const f of afterRespawnTick.splice(0)) f();   // CS:0x08FB / 0x0696, after 0x921B
     },
@@ -4287,6 +4401,20 @@ let gameOverFade = null;   // null | { snapshot, palette, start, next: 'name-ent
       }
       if (w4Freeze === 'snap') bgSnap = renderer.buf.slice();
       w4Freeze = null;
+      /* CS:0x4222-0x4256: active teleport / level-exit portals (first 10
+       * slots of DS:0x8F68), drawn with per-world sprite DS:0xE626. */
+      if (events && events.actionCtx && events.actionCtx.zones) {
+        const portalId = portalSpriteForWorld(level.world);
+        const pf = hero && hero.frames[portalId];
+        if (pf) {
+          const zList = events.actionCtx.zones;
+          const zLim = Math.min(10, zList.length);
+          for (let zi = 0; zi < zLim; zi++) {
+            const z = zList[zi];
+            if (z && z.kind >= 0) renderer.blitSprite(pf, z.x - camX, z.y - camY);
+          }
+        }
+      }
       /* OBJECTS, with real sprites: `170 + type`, or `302 + (type - 0xC0)` for
        * a weapon pickup. Drawn at (x, y) top-left, in the original's draw
        * order (cat-3/cat-5 behind, ordinary next, weapons on top — graphics
@@ -4341,11 +4469,13 @@ let gameOverFade = null;   // null | { snapshot, palette, start, next: 'name-ent
          * animation is a different, per-object path and must be tested
          * first, so `animatedObjectSprite` goes INSIDE the `??` fallback,
          * never wrapped around the finished `oid`. */
+        const baseOid = spriteForType(o.type);
         const oid = leverSprite
-          ?? animatedObjectSprite(spriteForType(o.type), objectAnimClock);
+          ?? animatedObjectSprite(baseOid, objectAnimClock);
+        const oyOff = leverSprite ? 0 : animatedObjectYOffset(baseOid);
         const of_ = hero && hero.frames[oid];
         if (of_ && !isUnstamped(o.type)) {
-          renderer.blitSprite(of_, sx, sy);
+          renderer.blitSprite(of_, sx, sy + oyOff);
         } else {
           /* Only reachable for a type in 132..191, which the stamp loop never
            * covers — zero such objects ship. Marked, never guessed. */
@@ -4399,6 +4529,10 @@ let gameOverFade = null;   // null | { snapshot, palette, start, next: 'name-ent
         if (sf) renderer.blitSprite(sf, d.x, d.y);
         else { outOfRange++; renderer.strokeRect(d.x, d.y, 16, 16, 14); }
       }
+      if (lastTriggerSparkFx) {
+        const tf = hero && hero.frames[lastTriggerSparkFx.sprite];
+        if (tf) renderer.blitSprite(tf, lastTriggerSparkFx.x, lastTriggerSparkFx.y);
+      }
       for (const d of lastKillSmokeFx) {
         const kf = hero && hero.frames[d.sprite];
         if (kf) renderer.blitSprite(kf, d.x, d.y);
@@ -4408,7 +4542,7 @@ let gameOverFade = null;   // null | { snapshot, palette, start, next: 'name-ent
       /* ENEMIES — sprite = class_base + MODE_ANIM[mode] + frame (CS:0xf0ae).
        * Drawn before the hero, matching the original's draw order. */
       for (const e of enemies) {
-        if (e.state === 0 || e.state === -2) continue;   // free / not yet visible
+        if (e.state === 0 || e.state === -2 || e.state === -3) continue;   // free / waiting / materialising
         const sx = e.x - camX, sy = e.y - camY;
         if (sx < -64 || sy < -64 || sx > SCREEN_W || sy > SCREEN_H) continue;
         if (isDying(e)) {
@@ -4637,10 +4771,25 @@ let gameOverFade = null;   // null | { snapshot, palette, start, next: 'name-ent
        * every other nonzero-frameCount weapon) visibly rotate as it flies. */
       for (const p of arsenal.live()) {
         const sx = p.x - camX, sy = p.y - camY;
-        const pid = projectileSprite(p.weapon);
+        const pid = p.sprite !== undefined ? p.sprite : projectileSprite(p.weapon);
         const pf = hero && hero.frames[pid];
-        if (pf) renderer.blitSprite(pf, sx, sy);
-        else { outOfRange++; renderer.strokeRect(sx, sy, 8, 8, 13); }
+        /* CS:0x9D19-0x9D68 — Draw Style 2 (Spear) blits two adjacent sprites. */
+        if (p.weapon.drawStyle === 2) {
+          if (p.weapon.facing >= 0) {
+            if (pf) renderer.blitSprite(pf, sx, sy + 2);
+            else { outOfRange++; renderer.strokeRect(sx, sy + 2, 8, 8, 13); }
+            const pf2 = hero && hero.frames[pid + 1];
+            if (pf2) renderer.blitSprite(pf2, sx + 0x20, sy);
+          } else {
+            if (pf) renderer.blitSprite(pf, sx, sy);
+            else { outOfRange++; renderer.strokeRect(sx, sy, 8, 8, 13); }
+            const pf2 = hero && hero.frames[pid + 1];
+            if (pf2) renderer.blitSprite(pf2, sx + 0x10, sy + 2);
+          }
+        } else {
+          if (pf) renderer.blitSprite(pf, sx, sy);
+          else { outOfRange++; renderer.strokeRect(sx, sy, 8, 8, 13); }
+        }
       }
       /* THE TIME BOMB'S BLAST — game/bomb-blast.js: fragments (sprites
        * 77-79, export 2) and the smoke column (108-114, export 1), drawn by
@@ -4651,21 +4800,27 @@ let gameOverFade = null;   // null | { snapshot, palette, start, next: 'name-ent
         else { outOfRange++; renderer.strokeRect(d.x, d.y, 16, 16, 13); }
       }
 
+      /* INVULNERABILITY AURA ORBS — CS:0xA97B, sprites 87..90 via export 2. */
+      for (const a of lastAuraFx) {
+        const af = hero && hero.frames[a.sprite];
+        if (af) renderer.blitSprite(af, a.x, a.y);
+        else { outOfRange++; renderer.strokeRect(a.x, a.y, 8, 8, 14); }
+      }
+
       /* THE HERO. sprite = anim_base[state] + sign_extend(phase), then the
        * three hard remaps — ported verbatim from CS:0x5f77-0x5fa6.
        * ⚠️ `renderPhase`, not `phase`: walk+fire persists the raw counter in
        * DS:0x36b (CS:0x5D6B) and then renders through the DS:0xd950 recoil
        * table (CS:0x5D75). The two are different values in states 5 and 6. */
       const id = spriteFor(player.stateIndex, player.renderPhase);
-      const frame = hero && hero.frames[id];
-      if (frame) {
-        renderer.blitSprite(frame, player.x - camX, player.y - camY);
-      } else {
-        /* Never draw a guessed sprite: if the id escapes the hero range the
-         * box comes back and the counter below goes up, because a silently
-         * wrong descriptor is exactly what this project must not ship. */
-        outOfRange++;
-        renderer.strokeRect(player.x - camX, player.y - camY, 32, 48, 15);
+      if (!deathSeq) {                                           // CS:0x01BD -> 0x09BB: skip hero under death burst
+        const frame = hero && hero.frames[id];
+        if (frame) {
+          renderer.blitSprite(frame, player.x - camX, player.y - camY);
+        } else {
+          outOfRange++;
+          renderer.strokeRect(player.x - camX, player.y - camY, 32, 48, 15);
+        }
       }
 
       /* THE STATUS PANEL. Drawn LAST and opaque across the full width — see

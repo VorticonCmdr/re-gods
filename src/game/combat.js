@@ -167,6 +167,7 @@ export class Health {
      * banking IS reachable in shipped play via that purchase, and in this
      * port too (consumables.js applyFamiliar sets `familiarEnergy`). */
     const banked = this.familiarEnergy >= 0 ? excess * POTION_OVERFLOW_SCALE : 0;
+    if (banked > 0) this.familiarEnergy += banked;          // CS:0x638B `add [0x168], ax`
     return { taken: true, banked, discarded: banked ? 0 : excess };
   }
 }
@@ -553,7 +554,7 @@ export const CONTACT_SHORT_CIRCUITS_SCAN = true;
  * @param {number} draw    one raw 0..0xFFFF word from CS:0x3836 (GodsRandom#next)
  */
 export function hitSparkAxis(center, size, draw) {
-  let mask = size & ~0xf;                 // ABF6/AC1C
+  let mask = (size >> 1) & ~0xf;          // ABEE/ABF6/AC1C — half-size before rounding down to 16
   if (mask === 0) mask = 0x10;            // ABFB/AC21
   mask -= 1;                              // ABFE/AC24 — dec cx
   const negative = (draw & 0x8000) !== 0; // AC08/AC2E `or ax,ax / js` — SIGN of the draw

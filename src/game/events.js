@@ -274,11 +274,16 @@ export class EventRunner {
      * check that proves it is in the suite. */
     if (this.consumedEvents.has(id)) return null;
 
+    const consume = () => {
+      this.consumedEvents.add(id);
+      if (state && state.events) state.events[id] = -1;   // CS:0x39FE/DE08/DE42/etc.: live 0xFFFF snapshot
+    };
+
     /* Selector 4 activates a System-B enemy group. The original CONSUMES the
      * event before it even looks for a free runtime slot (CS:0xde08), so the
      * consume is unconditional here too. */
     if (ev.selector === SELECTOR_SPAWN_B) {
-      this.consumedEvents.add(id);
+      consume();
       if (this.onSpawnB) this.onSpawnB(ev.param);
       return null;
     }
@@ -286,7 +291,7 @@ export class EventRunner {
     /* Selector 5 — System A, same consume-before-lookup shape as selector 4
      * (CS:0xde42 `mov word [si],0xffff` before the runtime-slot search). */
     if (ev.selector === SELECTOR_SPAWN_A) {
-      this.consumedEvents.add(id);
+      consume();
       if (this.onSpawnA) this.onSpawnA(ev.param);
       return null;
     }
@@ -295,7 +300,7 @@ export class EventRunner {
      * same consume-before-lookup shape as 4/5 (CS:0xAD0D's own caller
      * consumes the event before ever touching the 10-slot runtime pool). */
     if (ev.selector === SELECTOR_SPAWN_2) {
-      this.consumedEvents.add(id);
+      consume();
       if (this.onSpawn2) this.onSpawn2(ev.param);
       return null;
     }
@@ -303,7 +308,7 @@ export class EventRunner {
     /* Selector 1 — the PGOD0x.PAT scripted-object allocator (CS:0xb908,
      * game/pat-objects.js), same consume-before-lookup shape as 2/4/5. */
     if (ev.selector === SELECTOR_SPAWN_1) {
-      this.consumedEvents.add(id);
+      consume();
       if (this.onSpawn1) this.onSpawn1(ev.param);
       return null;
     }
@@ -314,7 +319,7 @@ export class EventRunner {
      * not the record it names turns out to be live. `ev.param` is the
      * record index (0..24) into PALFILS +0x189C, not a plane-B value. */
     if (ev.selector >= SELECTOR_PATH_MIN && ev.selector <= SELECTOR_PATH_MAX) {
-      this.consumedEvents.add(id);
+      consume();
       if (this.onPathJob) this.onPathJob(ev.param, ev.selector);
       return null;
     }
@@ -333,7 +338,7 @@ export class EventRunner {
      * installs the world's guardian. `onGuardian` returns false for a world
      * whose guardian is not ported, and the event is counted as unhandled. */
     if (ev.selector === SELECTOR_GUARDIAN && this.onGuardian) {
-      this.consumedEvents.add(id);
+      consume();
       if (!this.onGuardian(ev.param)) {
         this.unhandled.set(ev.selector, (this.unhandled.get(ev.selector) || 0) + 1);
       }
@@ -344,13 +349,14 @@ export class EventRunner {
       this.unhandled.set(ev.selector, (this.unhandled.get(ev.selector) || 0) + 1);
       return null;
     }
+    if (state && state.exitPending) return null;         // CS:0x39AE — g_exit_pending suppresses sel 3
     if (ev.param >= this.triggers.length) return null;
 
     const t = this.triggers[ev.param];
     if (!isLive(t)) return null;
     if (!evalTrigger(t, state)) return null;
 
-    this.consumedEvents.add(id);
+    consume();
     this.consumed.add(ev.param);          // kept for reporting only
 
     /* The shared prologue plus the verb — CS:0x39FE-0x3A56. With no action

@@ -382,21 +382,17 @@ function hotPointHitsBox(obj, hot, inclusive) {
 }
 
 /**
- * CS:0x5B38 — "is anything at all near the crouch hot point", called with
+ * CS:0x5B38 — "is anything at all near the hero's raw position", called with
  * PRIORITY over the ladder-descend check from the walk states' own DOWN
- * handling (CS:0x598a `call 0x5b38 / jc <crouch>`, ahead of any map read).
- * No category filter — any live, on-screen object counts.
+ * handling (CS:0x598A / 0x5BD2). Although CS:0x5B3B adds (+0x10, +0x28),
+ * CS:0x5B50-0x5B52 immediately overwrites AX/BX with [si]/[si+2] and compares
+ * strictly against raw [g_hero_x]/[g_hero_y] (CS:0x5B5B-0x5B77).
  */
 export function objectNearHotPoint(objects, hero) {
-  const hot = keyHotPoint(hero);
   for (const o of objects) {
-    /* `o.dead` is this port's own live/dead flag (set by every collector —
-     * `collectTreasure`, `pickUpWeapon`, this module's own `_crouch` caller);
-     * `isDeadType` is the CS:0x9000 sign test on a STATIC type value. Check
-     * both, exactly as `stepPickups` above does. */
     if (o.dead || isDeadType(o.type)) continue;   // CS:0x5b44 `js`
     if (!o.flag6) continue;                       // CS:0x5b4a `jz`
-    if (hotPointHitsBox(o, hot, false)) return true;
+    if (hotPointHitsBox(o, hero, false)) return true;
   }
   return false;
 }

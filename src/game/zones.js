@@ -206,6 +206,14 @@ export function scanZones(zones, heroX, heroY) {
   return null;
 }
 
+/* DS:0xE626 — active portal sprite id per world (1..4), loaded into
+ * DS:0x01AA at CS:0x90D3 and drawn over the first 10 DS:0x8F68 slots by
+ * CS:0x4222-0x4256. */
+export const PORTAL_SPRITES = Object.freeze([538, 534, 539, 555]);
+export function portalSpriteForWorld(world) {
+  return PORTAL_SPRITES[Math.max(0, Math.min(3, (world | 0) - 1))];
+}
+
 /**
  * CS:0x0FDF-0x0FF8. Unpacks a teleport zone's (or the teleport STONE's,
  * CS:0x6217 — same field, same unpack) packed destination into a world

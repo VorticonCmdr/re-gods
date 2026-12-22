@@ -251,3 +251,75 @@ export function drawLives(renderer, digitFrames, lives, panelY0) {
   renderer.blitSprite(digitFrames[tens], LIVES_X, y);
   renderer.blitSprite(digitFrames[ones], LIVES_X + DIGIT_STEP, y);
 }
+
+/* ── Score milestones: extra lives (DS:0xD7F0) & bonus gems (DS:0xD804) ───
+ * Initialized on new game at CS:0x8D9D-0x8DCD (indexed by world - 1); checked
+ * at the end of `hud_draw_score` (CS:0x0C7C -> loc_0CE5). Past the 4th table
+ * entry (0xFFFFFFFF sentinel), each threshold advances by +200,000 BCD
+ * (loc_0D74/0x0D86). Bonus gems are suppressed while g_exit_pending != 0
+ * (CS:0x0D2F). */
+export const EXTRA_LIFE_THRESHOLDS = Object.freeze([50000, 160000, 300000, 500000]);
+export const BONUS_GEM_THRESHOLDS  = Object.freeze([100000, 250000, 400000, 600000]);
+export const MILESTONE_STEP        = 200000;
+export const EXTRA_LIFE_SFX        = 0x6416;   // CS:0x0CC4
+export const EXTRA_LIFE_MSG_PRIORITY = 0x32;   // CS:0x0CD8
+export const BONUS_GEM_SFX         = 0x1e15;   // CS:0x0DAE
+export const BONUS_GEM_MSG_PRIORITY  = 0x31;   // CS:0x0D94
+export const BONUS_GEM_POPUP_ID    = 0x12;     // CS:0x0DA7
+
+function formatMilestoneDigits(threshold) {
+  return String(Math.floor(threshold / 10000)).padStart(4, ' ');
+}
+
+export class ScoreMilestones {
+  constructor(world = 1) {
+    this.reset(world);
+  }
+
+  /** CS:0x8D9D-0x8DCD — seed both thresholds from the starting world (1..4). */
+  reset(world = 1) {
+    const idx = Math.max(0, Math.min(3, (world | 0) - 1));
+    this.lifeIdx = idx;
+    this.gemIdx = idx;
+    this.nextLife = EXTRA_LIFE_THRESHOLDS[idx];
+    this.nextGem = BONUS_GEM_THRESHOLDS[idx];
+  }
+
+  /** CS:0x0CE5 — check extra life and (unless exitPending) bonus gem once. */
+  check(scoreValue, { exitPending = false } = {}) {
+    let extraLife = null;
+    let bonusGem = null;
+    if (scoreValue >= this.nextLife) {
+      const reached = this.nextLife;
+      if (this.lifeIdx + 1 < EXTRA_LIFE_THRESHOLDS.length) {
+        this.lifeIdx++;
+        this.nextLife = EXTRA_LIFE_THRESHOLDS[this.lifeIdx];
+      } else {
+        this.nextLife += MILESTONE_STEP;
+      }
+      extraLife = {
+        threshold: reached,
+        message: `\x11\x11 Extra life for ${formatMilestoneDigits(reached)}0,000  points \x11\x11`,
+        priority: EXTRA_LIFE_MSG_PRIORITY,
+        sfx: EXTRA_LIFE_SFX,
+      };
+    }
+    if (!exitPending && scoreValue >= this.nextGem) {
+      const reached = this.nextGem;
+      if (this.gemIdx + 1 < BONUS_GEM_THRESHOLDS.length) {
+        this.gemIdx++;
+        this.nextGem = BONUS_GEM_THRESHOLDS[this.gemIdx];
+      } else {
+        this.nextGem += MILESTONE_STEP;
+      }
+      bonusGem = {
+        threshold: reached,
+        message: `\x11\x11 Bonus Gem for ${formatMilestoneDigits(reached)}0,000 points \x11\x11`,
+        priority: BONUS_GEM_MSG_PRIORITY,
+        sfx: BONUS_GEM_SFX,
+        popupId: BONUS_GEM_POPUP_ID,
+      };
+    }
+    return { extraLife, bonusGem };
+  }
+}

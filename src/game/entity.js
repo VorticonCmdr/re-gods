@@ -391,7 +391,7 @@ export class EntityB {
    *   a muzzle to fire from, a line-hazard spawn request, or null — see
    *   fireB's own header for the shape.
    */
-  tick(planeB, verdict = VERDICT_NONE, desc = null) {
+  tick(planeB, verdict = VERDICT_NONE, desc = null, frozen = false) {
     this.justAlive = false;
     /* CS:0xff20 — the pre-life states run before any locomotion or fire.
      *   waiting (-2): count the stagger down, then materialise
@@ -453,6 +453,10 @@ export class EntityB {
       return null;
     }
     if (this.state <= 0) return null;          // free
+    /* CS:0xEDB8 `cmp word [0x2FA], 0 / jnz loc_EE0D` — "freezes aliens" skips
+     * firing (CS:0xE659) and the movement-mode handler, leaving position/mode/
+     * frame frozen while contact/damage/carry continue. */
+    if (frozen) return null;
 
     /* CS:0xE659 runs BEFORE the mode dispatch for System B (unlike System A's
      * stage 6, which runs last) — see fireB's own header. */

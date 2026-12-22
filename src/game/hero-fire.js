@@ -209,11 +209,13 @@ export class Arsenal {
     return s;
   }
 
-  /** CS:0x35e9 — a sublevel-'a' load re-pins +0x08 under the carried weapon. */
-  reloadWorld(weapons) {
+  /** CS:0x35E9 / CS:0x366D — sublevel A reloads PWEAPONS while preserving
+   *  each carried weapon's live `+0x08` count; sublevel B skips the reload. */
+  reloadWorld(weapons, sublevel = 0) {
+    if (sublevel !== 0) return;
     this.weapons = weapons;
     for (const s of this.slots) {
-      if (s.weapon >= 0) s.st = reloadWorld(weapons[s.weapon]);
+      if (s.weapon >= 0) s.st = reloadWorld(weapons[s.weapon], s.st);
     }
   }
 

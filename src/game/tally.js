@@ -28,14 +28,10 @@
  *                  total a shipped level can produce, not reproduced here
  *                  since this port's own money total is a plain JS number)
  * All three feed one shared pool, which the screen then counts DOWN to zero
- * (`0x66fd`-`0x6798`) at up to 90/tick while the HUD money figure counts UP
- * in lockstep (`FUN_1000_0bbf`/`0x0ab1`, already-ported `hud-digits.js`) —
- * live-confirmed: the post-tally HUD money reads exactly the pool's own
- * starting total. This port credits the drained pool straight to
- * `treasure.js`'s `Purse` (money) — the digit POSITION that matched live is
- * the money field, not score, so only money is credited here; whether the
- * original's own `FUN_1000_0c80` ALSO touches score was not chased to a
- * conclusion and is not reproduced. `POOL_STEP` (90/tick) is real; the
+ * (`0x66fd`-`0x6798`) at up to 90/tick while the HUD **score** counts UP in
+ * lockstep (`CS:0x6750` -> `0x0C80`, `hud_draw_score` `CS:0x0BBF`, plus
+ * `hud_draw_lives` `CS:0x0AB1`). `g_money_lo/hi` (`DS:0x0194/0x0196`, Purse)
+ * is never touched by `level_tally_screen`. `POOL_STEP` (90/tick) is real; the
  * original's own downgrade to 10-then-1 near zero (so the countdown lands
  * exactly on 0 even when the pool isn't a multiple of 90) is simplified
  * here to `min(pool, POOL_STEP)`, which reaches exactly 0 by the same
@@ -108,6 +104,7 @@ export const SFX_EVERY_N_STEPS = 3;
  * here, alongside `sfxPending`, now that audio/audio-bus.js exists for
  * main.js to play it through. */
 export const CHA_CHING_SFX = 0x52f;
+export const COUNTDOWN_TICK_SFX = 0x511;     // CS:0x677B — every 3rd countdown step
 
 /* The tally screen's own opening fanfare, played ONCE on entry —
  * `FUN_1000_67f5`, called only from `CS:0x657B` (right after `FUN_1000_22d0`
@@ -174,32 +171,47 @@ export class TallyScreen {
     this.moneyBonus = moneyBonus(moneyTotal);
     this.pool = this.timeBonus + this.healthBonus + this.moneyBonus;
     this.password = password;
-    this.phase = 'summary';        // 'summary' -> 'countdown' -> 'wait' -> ['password'] -> done
+    this.phase = 'summary';        // 'summary' (3x30t reveals) -> 'countdown' -> 'wait' -> ['password'] -> done
+    this.revealStage = 1;          // 1=lives, 2=+health, 3=+money (CS:0x65C3/0x6639/0x6697)
     this.waitTicks = WAIT_AFTER_SUMMARY_TICKS;
     this.sfxCounter = 0;
-    this.sfxPending = false;       // true the tick a cha-ching would fire — see header
+    this.sfxPending = false;       // true the tick a reveal/tick sfx fires — see header
+    this.sfxId = 0;
     this.firePrev = false;
     this.done = false;
   }
 
   /**
    * Advance one tick. `fireHeld` is this tick's live FIRE input state.
-   * @returns {number} money to credit the caller's Purse this tick (0 most ticks)
+   * @returns {number} score to credit the caller's Score this tick (0 most ticks)
    */
   step(fireHeld) {
     this.sfxPending = false;
+    this.sfxId = 0;
     let award = 0;
     if (this.phase === 'summary') {
       if (--this.waitTicks <= 0) {
-        this.sfxPending = true;                        // the summary's own bonus-add cha-ching
-        this.phase = this.pool > 0 ? 'countdown' : 'wait';
-        if (this.phase === 'wait') this.waitTicks = WAIT_AFTER_COUNTDOWN_TICKS;
+        if (this.revealStage < 3) {
+          this.revealStage++;
+          this.waitTicks = WAIT_AFTER_SUMMARY_TICKS;
+          this.sfxPending = true;                        // CS:0x6652 / CS:0x66D9 — 0x52f per revealed row
+          this.sfxId = CHA_CHING_SFX;
+        } else {
+          this.sfxPending = true;                        // final summary cha-ching before countdown
+          this.sfxId = CHA_CHING_SFX;
+          this.phase = this.pool > 0 ? 'countdown' : 'wait';
+          if (this.phase === 'wait') this.waitTicks = WAIT_AFTER_COUNTDOWN_TICKS;
+        }
       }
     } else if (this.phase === 'countdown') {
       const dec = Math.min(this.pool, POOL_STEP);       // CS:0x66fd-0x6798, see header
       this.pool -= dec;
       award = dec;
-      if (++this.sfxCounter >= SFX_EVERY_N_STEPS) { this.sfxCounter = 0; this.sfxPending = true; }
+      if (++this.sfxCounter >= SFX_EVERY_N_STEPS) {
+        this.sfxCounter = 0;
+        this.sfxPending = true;
+        this.sfxId = COUNTDOWN_TICK_SFX;                 // CS:0x677B — 0x511, not 0x52f
+      }
       if (this.pool <= 0) { this.phase = 'wait'; this.waitTicks = WAIT_AFTER_COUNTDOWN_TICKS; }
     } else if (this.phase === 'wait') {
       if (--this.waitTicks <= 0) {
@@ -226,12 +238,16 @@ export class TallyScreen {
     }
     drawCentered(renderer, glyphs, `${this.title} COMPLETED`, 8, MENU_ADVANCE);
     let y = 32;
-    if (this.timeBonus > 0) {
+    if (this.revealStage >= 1 && this.timeBonus > 0) {
       drawCentered(renderer, glyphs, `LIVES   ${this.lives} X ${TIME_BONUS_PER_LIFE}`, y, MENU_ADVANCE);
       y += 16;
     }
-    if (this.healthBonus > 0) {
+    if (this.revealStage >= 2 && this.healthBonus > 0) {
       drawCentered(renderer, glyphs, `HEALTH  ${this.health} X ${HEALTH_BONUS_PER_HP}`, y, MENU_ADVANCE);
+      y += 16;
+    }
+    if (this.revealStage >= 3 && this.moneyBonus > 0) {
+      drawCentered(renderer, glyphs, `MONEY   1 X ${this.moneyBonus}`, y, MENU_ADVANCE);
       y += 16;
     }
     drawCentered(renderer, glyphs, 'BONUS', 120, MENU_ADVANCE);

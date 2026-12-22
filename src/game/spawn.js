@@ -245,12 +245,12 @@ export const CLASS_TABLES_B = {
       { base: 450, w: 32, h: 32, handlerA: '32x32', handlerB: 'b03c' },
       { base: 450, w: 32, h: 32, handlerA: '32x32', handlerB: 'b03c' }],
   4: [{ base: 450, w: 32, h: 32, handlerA: '32x32', handlerB: 'b03c' },
-      { base: 486, w: 32, h: 32, handlerA: '32x32', handlerB: 'b03c' },
+      { base: 486, w: 32, h: 32, handlerA: 'b83d', handlerB: 'b03c' },
       { base: 468, w: 32, h: 32, handlerA: '32x32', handlerB: 'b03c' },
       { base: 547, w: 24, h: 24, handlerA: 'b5e9', handlerB: 'b670' },
-      { base: 486, w: 32, h: 32, handlerA: '32x32', handlerB: 'b03c' },
-      { base: 486, w: 32, h: 32, handlerA: '32x32', handlerB: 'b03c' },
-      { base: 486, w: 32, h: 32, handlerA: '32x32', handlerB: 'b03c' }],
+      { base: 486, w: 32, h: 32, handlerA: 'b83d', handlerB: 'b03c' },
+      { base: 486, w: 32, h: 32, handlerA: 'b83d', handlerB: 'b03c' },
+      { base: 486, w: 32, h: 32, handlerA: 'b83d', handlerB: 'b03c' }],
 };
 
 /* The per-world creature atlases start at descriptor #450 — `always` (170) +

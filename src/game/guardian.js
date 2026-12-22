@@ -487,7 +487,7 @@ export class Guardian {
       /* D667-D679: CS:0xDB4E at screen (sx+0xC, sy+0xC) -> world (x+0x12, y+0x10). */
       if (db4eHit(x + 0x12, y + 0x10, hero, health, { invuln }).hit) {
         s.frame = -1;                                       // [bp] = &+6
-        if (debris) debris.spawn(x + 0x10, y + 0x10, 0, 0); // DB4E's own spark (cosmetic)
+        if (debris) debris.spawn(x + 0x0a, y + 0x0a, 0, 0); // DB4E's own spark (x+0x12-8, y+0x10-6)
         health.damage(2);                                   // D684, on top of DB4E's 2
         for (let k = 0; k < 2; k++) {                       // D68B / D695 -> D6AC
           const jy = sy + (rng() & 0xf) - 8;                // D6AD
@@ -619,7 +619,7 @@ export class Guardian {
        * drops a stationary spark (cosmetic; its offset is approximate). */
       if (db4eHit(nx + 10, ny + 8, hero, health, { invuln }).hit) {
         s.frame = -1;
-        if (debris) debris.spawn(nx + 8, ny + 6, 0, 0);
+        if (debris) debris.spawn(nx + 2, ny + 2, 0, 0);     // DB4E's own spark (nx+10-8, ny+8-6)
       }
       drawn.push({ x: sx, y: sy, sprite });                 // DB36 — drawn on the hit tick too
     }

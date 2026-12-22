@@ -543,10 +543,41 @@ function stepAnim8(entity, tock) {
  * directly, keeping this module's own layering: `SelectorTwoSpawns` owns
  * the pool references).
  */
+/** CS:0xB83D-0xB8CF — World 4 rolling/inching 10-frame handler (0x1E6 + frame). */
+function handlerA_b83d(entity, freezeTimer, planeB) {
+  if (freezeTimer !== 0) return 0x1e6 + entity.frame;
+  if (entity.facing === 0) {                              // moving LEFT
+    entity.frame -= 1;
+    if (entity.frame < 0) {
+      if ((entity.x & 0x1f) !== 0) {
+        entity.frame = 9; entity.x -= 0x10;
+      } else {
+        const si = planeB ? cellIndexXY(entity.x, entity.y) : -1;
+        const turn = planeB && (planeB[si - 1] === 1 || planeB[si + 0x7f] === 1 || planeB[si + 0xff] !== 1);
+        if (turn) { entity.facing ^= 1; entity.frame = 1; }
+        else { entity.frame = 9; entity.x -= 0x10; }
+      }
+    }
+  } else {                                                 // moving RIGHT
+    entity.frame += 1;
+    if (entity.frame >= 10) {
+      if ((entity.x & 0x1f) !== 0) {
+        entity.frame = 0; entity.x += 0x10;
+      } else {
+        const si = planeB ? cellIndexXY(entity.x, entity.y) : -1;
+        const turn = planeB && (planeB[si + 1] === 1 || planeB[si + 0x81] === 1 || planeB[si + 0x101] !== 1);
+        if (turn) entity.facing ^= 1;
+        entity.frame = 0; entity.x += 0x10;                // CS:0xB8C2-B8C4 falls through
+      }
+    }
+  }
+  return 0x1e6 + entity.frame;
+}
+
 function handlerA_b144(entity, slot, tock) {
   const sprite = slot.spriteBase + entity.frame;                      // CS:0xB144-B147
   let drop = false;
-  if (tock === 0 && entity.frame !== 0) {                              // CS:0xB14B/B152
+  if (tock !== 0 && entity.frame !== 0) {                              // CS:0xB14B/B152 (cmp [36Ch],0/jz skip)
     entity.frame += 1;                                                 // CS:0xB158
     if (entity.frame === 3) drop = true;                                // CS:0xB161
     else if (entity.frame > 3) entity.frame = 0;                        // CS:0xB163
@@ -564,7 +595,7 @@ function handlerA_b144(entity, slot, tock) {
 function handlerA_b2c7(entity, slot, tock) {
   const sprite = slot.spriteBase + [0, 1, 2, 1][entity.frame];        // CS:0xB2C7-B2D2, DS:0xdf4c
   let drop = false;
-  if (tock === 0 && entity.frame !== 0) {                              // CS:0xB2D5/B2DC
+  if (tock !== 0 && entity.frame !== 0) {                              // CS:0xB2D5/B2DC (cmp [36Ch],0/jz skip)
     entity.frame += 1;                                                 // CS:0xB2E2
     if (entity.frame === 3) drop = true;                                // CS:0xB2EB
     else if (entity.frame > 3) entity.frame = 0;                        // CS:0xB2ED
@@ -782,21 +813,26 @@ export class SelectorTwoSpawns {
       }
     }
 
+    /* CS:0xAD88-0xAD98: when freezeTimer != 0, [g_tick_flip] is forced to 0
+     * for the entire selector-2 pass (freezing 32x32, b144, and b2c7). */
+    const effTock = freezeTimer !== 0 ? 0 : tock;
     let sprite;                                              // CS:0xAE5F/0xAE62 — unconditional
     if (slot.handlerA === 'b60e') {
       sprite = handlerA_b60e(e, slot.world, slot);
     } else if (slot.handlerA === 'b5e9') {
-      sprite = handlerA_b5e9(e, tock);
+      sprite = handlerA_b5e9(e, tock);                       // CS:0xB5FF reads g_tick_toggle, not g_tick_flip
     } else if (slot.handlerA === '32x32') {
-      stepAnim8(e, tock);
-      stepPace32x32(e, tock, opts.planeB);          // CS:0xB744-B7EB — see the file header's correction
+      stepAnim8(e, effTock);
+      stepPace32x32(e, effTock, opts.planeB);                // CS:0xB744-B7EB
       sprite = handlerA_32x32(e, slot);
+    } else if (slot.handlerA === 'b83d') {
+      sprite = handlerA_b83d(e, freezeTimer, opts.planeB);   // CS:0xB83D
     } else if (slot.handlerA === 'b144') {
-      const r = handlerA_b144(e, slot, tock);
+      const r = handlerA_b144(e, slot, effTock);
       sprite = r.sprite;
       if (r.drop) this.rockSettle.spawn(e.x + 0xa, e.y + 0x12);       // CS:0xB169-B1B7
     } else if (slot.handlerA === 'b2c7') {
-      const r = handlerA_b2c7(e, slot, tock);
+      const r = handlerA_b2c7(e, slot, effTock);
       sprite = r.sprite;
       if (r.drop) this.rockBurst.spawn(e.x, e.y, BURST_ROCK_VELOCITIES);   // CS:0xB311-B388
     } else {

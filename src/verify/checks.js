@@ -34,7 +34,7 @@ import { scanZones, unpackTeleportDest, resolveExitDestination,
          EXIT_DESTINATIONS, EXIT_BIT, exitEffects, advanceWorld,
          clearNonPotionInventory, generatePassword, passwordSlotForWorld,
          passwordWorldForSlot, passwordToString, PASSWORD_LENGTH,
-         PASSWORD_SLOTS } from '../game/zones.js';
+         PASSWORD_SLOTS, portalSpriteForWorld } from '../game/zones.js';
 import { Progress, progressActions, reshutDoors, recordAt, WORLD_CHAIN_START,
          EXIT_RECORD_ADDR, RECORD_STRIDE, TELEPORT_LIST_BASE } from '../game/progress.js';
 import { TitleMenu, PasswordEntry, NameEntry, HiscoreTable, HISCORE_TABLE_TICKS,
@@ -44,7 +44,7 @@ import { ALPHABET_CHARS, charToCode, codeToChar, encodeName, decodeName,
          bcdToNumber, bcdDigitString, DEFAULT_TABLE, insertAt, rankOf } from '../formats/hiscores.js';
 import { CYCLE, JOYG_SHOWCASE_SPAWN, JOYG_SHOWCASE_LOADOUT, fileNameFor, nextState }
   from '../game/attract.js';
-import { ShopScreen, GRID_COLS, GRID_ROWS, GRID_SLOTS, EXIT_SLOT, DATA_SLOTS,
+import { ShopScreen, midLevelShopRoster, SHOP_AUTO_USE, GRID_COLS, GRID_ROWS, GRID_SLOTS, EXIT_SLOT, DATA_SLOTS,
   WEAPON_ID_BASE, PRICES, BUY_CONFIRM_SFX } from '../game/shop.js';
 import { TallyScreen, timeBonus, healthBonus, moneyBonus, POOL_STEP,
          WAIT_AFTER_SUMMARY_TICKS, WAIT_AFTER_COUNTDOWN_TICKS,
@@ -67,7 +67,7 @@ import { W4_HP } from '../game/guardian4.js';
 import { DIGIT_STRIP_DESCRIPTOR, DIGIT_W, DIGIT_H, DIGIT_STEP, MONEY_CAP,
 SCORE_Y_LOCAL, LIVES_Y_LOCAL, MONEY_Y_LOCAL, RIGHT_ANCHOR_X, LIVES_X,
 SCORE_DIGITS, MONEY_DIGITS, LIVES_CLAMP, sliceDigitFrames, clampMoneyForDisplay,
-drawScore, drawMoney, drawLives } from '../game/hud-digits.js';
+drawScore, drawMoney, drawLives, ScoreMilestones } from '../game/hud-digits.js';
 import { InventoryPanel, drawInventoryPanel, panelIconSprite,
          SLOT_FRAME_SPRITE, SLOT_FRAME_HIGHLIGHT_SPRITE, PANEL_SLOT_SPACING,
          PANEL_FRAME_X0, PANEL_FRAME_Y, PANEL_ICON_X0,
@@ -141,7 +141,7 @@ import { CONSUMABLES, WIRED, WEAPON_ARCS, NOT_WIRED_REASON, applyConsumable,
          SHIELD_NOOP_DS, SHIELD_NOOP_SITES, UNIMPLEMENTED_TYPE,
          FAMILIAR_ENERGY_DS, FAMILIAR_CLEAR_SITES, FAMILIAR_START_ENERGY,
          FAMILIAR_TOPUP_ENERGY, FAMILIAR_FRESH_POWER, FAMILIAR_FRESH_WINGS,
-         applyFamiliar, banksOverheal, teleportStoneDest } from '../game/consumables.js';
+         applyFamiliar, banksOverheal, teleportStoneDest, InvulnAura, AURA_ORBIT } from '../game/consumables.js';
 
 import { stepHeroFrame, stepCreatureDamage, FRAME_ORDER,
          HUNTER_WEAPON, targetGateOpen } from '../game/frame.js';
@@ -161,7 +161,8 @@ import { expandMapObjects, allocObject, OBJECT_SLOTS, activationBox,
          activateObjects, sortForDraw, insertSpawned, CATEGORY, WEAPON_TYPE_MIN,
          stepObjectFall, isFallEligible, BOUNCE_DELTA, FALL_STEP,
          WORLD_HEIGHT, STRADDLE_OFFSET, BOUNCE_TERMINAL, ACTIVATION_MARGIN,
-         dropCarriedItem, buildDrawSequence } from '../game/objects.js';
+         dropCarriedItem, buildDrawSequence,
+         animatedObjectYOffset, triggerChest118Hoard } from '../game/objects.js';
 import { GodsRandom, RANDOM_TABLE_WORDS } from '../game/random.js';
 import { CLASS_TABLES, EMPTY_CLASS, HAZARD_CLASS, HAZARD_HANDLERS,
          HAZARD_SPRITE_BASE, POOL_SLOTS, POOL_STRIDE,
@@ -209,7 +210,7 @@ import { Popup, POPUP_VY, POPUP_SPRITE_BASE,
          WEAPON_SPRITE_BASE, SNAP_ID } from '../game/popup.js';
 import { Destructibles, DESTRUCTIBLE_TILE, MIN_WORLD, MACE_INDEX, MACE_BONUS,
          QUEUE_SLOTS, RESTORE_SLOTS, BREAK_FRAMES, SPRITE_BASE_DS,
-         SPRITE_BASE_VALUE, blockDamage, hitsToBreak,
+         SPRITE_BASE_VALUE, spriteBaseForWorld, blockDamage, hitsToBreak,
          shotsToBreak } from '../game/destructible.js';
 import { Starburst, BURST_TEMPLATE, PARTICLES_PER_BURST, SLOTS,
          CULL as SB_CULL, GRAVITY_PERIOD, AGE_MAX, AGE_STEP, CHAIN_WINDOW,
@@ -248,7 +249,7 @@ import { SLOT_STRIDE, PROJECTILE_SIZE, GROUP_STRIDE, GROUP_ENTRIES,
          HUNTER_VEL_CLAMP, HUNTER_TARGET_BIAS, HUNTER_CULL, hunterSteerAxis,
          stepHunter, stepHunterArray, HUNTER_NO_TARGET_AT,
          spawnHunterVolley, stepHunterCoast, HUNTER_COAST_SENTINEL,
-         HUNTER_COAST_TICK, HUNTER_COAST_REAIM_AT,
+         HUNTER_COAST_TICK, HUNTER_COAST_REAIM_AT, HUNTER_COAST_REAIM_TABLE,
          FUSE_START, FUSE_EXPLODE, BOMB_FRAGMENTS, BOMB_SPRITE_BASE,
          BOMB_BOUNCE, BOMB_GRAVITY_CAP, BOMB_LANDED, BOMB_REST, bombCell, stepTimeBomb, timeBombHoldTicks,
          BOMB_DETONATE_SFX, BOMB_THUD_SFX, bombWallAt, bombGroundAt,
@@ -1538,15 +1539,11 @@ export async function checkDescriptorAnchors(fetchRaw) {
         const hz2 = new LineHazards();
         const zeroJitter = () => TARGET_JITTER_BIAS;   // (0x1f & 0x3f) - 0x1f == 0
         const jittered = hz2.spawnJittered(50, 60, 200, 210, 1, zeroJitter);
-        check(`spawnJittered: source = entity EXACTLY (no muzzle), target = hero +8,+6 +jitter`,
-          jittered.line.dx === Math.abs((200 + 8) - 50)
+        check(`spawnJittered (CS:0xE649): source = entity +0x10 X, target = hero +8,+6 +jitter`,
+          jittered.line.dx === Math.abs((200 + 8) - (50 + MUZZLE_X_OFFSET))
             && jittered.line.dy === Math.abs((210 + 6) - 60)
             && TARGET_JITTER_MASK === 0x3f && TARGET_JITTER_BIAS === 0x1f,
-          `CS:0xe5e9: no muzzle offset applied to the source at all — the one ` +
-          `structural difference from spawnAtHero, next to the jitter itself. ` +
-          `With a fixed RNG returning exactly the bias value the jitter is ` +
-          `zero (${TARGET_JITTER_MASK.toString(16)} & ${TARGET_JITTER_MASK.toString(16)} - ` +
-          `${TARGET_JITTER_BIAS.toString(16)} = 0), isolating the offset math`);
+          `CS:0xe649: muzzle X = entityX+0x10, no Y offset; jitter zeroed isolates offset math`);
 
         check(`jitterTarget's own range is asymmetric: [-${TARGET_JITTER_BIAS}, +${TARGET_JITTER_MASK - TARGET_JITTER_BIAS}]`,
           (() => {
@@ -2977,23 +2974,20 @@ export function checkEntityA() {
     const gridHit0 = new DamageGrid(); gridHit0.clear();
     stampAt(gridHit0, off0, 5);
     const r0 = stageAttack(eHit0, { attackGate: 6, stepCap: 4 }, gridHit0, cam0);
-    check(`a hit on the very first probed cell reads DISPLACEMENT_TABLE at cursor 0`,
-      r0 && r0.hits.length === 1 && r0.hits[0].step === 0 && r0.hits[0].cursor === 0,
+    check(`a hit on the very first probed cell reads DISPLACEMENT_TABLE at byteOff 0`,
+      r0 && r0.hits.length === 1 && r0.hits[0].step === 0 && r0.hits[0].byteOff === 0,
       JSON.stringify(r0));
-    check(`the returned delta is DISPLACEMENT_TABLE[0] doubled and clamped to desc.stepCap (+0xc)`,
-      r0 && r0.dx === -4 && r0.dy === -4,   // {-8,-8} * 2 = {-16,-16}, clamped to +/-4
+    check(`CS:0xE49F/DS:0xDA68: evasion delta is {+4,+4}*2 clamped to stepCap=4 (+4,+4 away from dCol=-1,dRow=-1)`,
+      r0 && r0.dx === 4 && r0.dy === 4,
       JSON.stringify(r0));
     check(`a hit arms the windup (entity +0x16 -> 10, CS:0xE496) and clears arrivedFine`,
       eHit0.stepCap === 10 && eHit0.arrivedFine === false);
     check(`the steering delta blends onto the PRE-stage-2 velocity snapshot, not a bare assignment`,
       eHit0.vx === eHit0.prevVx + r0.dx && eHit0.vy === eHit0.prevVy + r0.dy);
 
-    /* A second stamp at REACH_OFFSETS[3] = {dCol:2, dRow:-1} lands on the
-     * scan's 4th probed cell (step 3). attackGate=12 -> budget = (0x10-12)
-     * & 0xf = 4, so the scan visits steps 0,1,2,3 exactly and the cursor —
-     * which advances on EVERY step, hit or miss — has drifted to 3 by the
-     * time this second hit registers. A "clean, per-hit" table index would
-     * read 1 here; the original does not work that way. */
+    /* A second stamp at REACH_OFFSETS[3] = {dCol:2, dRow:-1} lands on step 3.
+     * CS:0xE57B/E5A2 advances [2A8h] by hitCount (1 byte/step after hit 1),
+     * so at step 3 byteOff === 3 (misaligned i16 read from DS:0xDA68). */
     const off3 = REACH_OFFSETS[3];
     const eHit2 = new EntityA({ x: 80, y: 80 });
     const gridHit2 = new DamageGrid(); gridHit2.clear();
@@ -3002,12 +2996,12 @@ export function checkEntityA() {
     const r2 = stageAttack(eHit2, { attackGate: 12, stepCap: 4 }, gridHit2, cam0);
     check(`a 2-hit scan caps at exactly 2 tracked hits`,
       r2 && r2.hits.length === 2, JSON.stringify(r2));
-    check(`the FIRST hit still reads cursor 0 cleanly`,
-      r2 && r2.hits[0].step === 0 && r2.hits[0].cursor === 0);
-    check(`⚠️ the SECOND hit reads a DRIFTED cursor (3, the elapsed step count) — NOT a clean index 1`,
-      r2 && r2.hits[1].step === 3 && r2.hits[1].cursor === 3, JSON.stringify(r2));
-    check(`only the FIRST hit's displacement ever steers the entity — the second hit's drift has no gameplay effect`,
-      r2 && r2.dx === r0.dx && r2.dy === r0.dy);
+    check(`the FIRST hit reads byteOff 0 cleanly`,
+      r2 && r2.hits[0].step === 0 && r2.hits[0].byteOff === 0);
+    check(`CS:0xE57B/E5A2: the SECOND hit reads drifted byteOff 3 (1 byte/step after hit 1)`,
+      r2 && r2.hits[1].step === 3 && r2.hits[1].byteOff === 3, JSON.stringify(r2));
+    check(`both hits sum before doubling and clamping to stepCap`,
+      r2 && r2.dx === 4 && r2.dy === 4);
   }
 
   /* ── Strategy 1, CS:0xe9da — the zone search ─────────────────────────── */
@@ -3056,8 +3050,8 @@ export function checkEntityA() {
                                         // [2]/[3] offX/offY for the eventual setGoal
     let wi = 0;
     strategy1(eWrong, { zoneWeight: 0 }, cam0, () => wrongSeq[wi++] ?? 0);
-    check(`⚠️ current=1, desired=6: the reachable (1-hop, backward) direction is NOT taken`,
-      eWrong.storedZone === 2, `storedZone=${eWrong.storedZone} (expected 2, the FAILED forward direction, not 6)`);
+    check(`CS:0xEA22: current=1, desired=6 (forward blocked) steps backward to zone 6`,
+      eWrong.storedZone === 6, `storedZone=${eWrong.storedZone}`);
 
     /* Strategy 1 never stays sticky — every call re-arms entity.strategy. */
     const eSticky = new EntityA({ x: 50, y: 20 });
@@ -3083,20 +3077,33 @@ export function checkEntityA() {
 
     const e = new EntityA({ x: 0, y: 0 });
     strategy2(e, markers, camera, () => 0);
-    check(`strategy 2 converts a screen-frozen marker to a world goal via marker + CURRENT camera (not re-subtracted)`,
-      e.goalX === 250 && e.goalY === 130, `${e.goalX},${e.goalY}`);
+    check(`strategy 2 converts a screen-frozen marker to a world goal via marker + CURRENT camera - 8 (CS:0xE8B4/E8B7)`,
+      e.goalX === 242 && e.goalY === 122, `${e.goalX},${e.goalY}`);
 
     const eEmpty = new EntityA({ x: 5, y: 5 });
     eEmpty.goalX = 5; eEmpty.goalY = 5;
-    strategy2(eEmpty, [], camera, () => 0);
-    check(`strategy 2 with an empty marker list leaves the existing goal untouched`,
-      eEmpty.goalX === 5 && eEmpty.goalY === 5);
+    const emptyOk = strategy2(eEmpty, [], camera, () => 0);
+    check(`strategy 2 with an empty marker list leaves the existing goal untouched and signals fallback`,
+      emptyOk === false && eEmpty.goalX === 5 && eEmpty.goalY === 5);
 
     const eNull = new EntityA({ x: 5, y: 5 });
     eNull.goalX = 5; eNull.goalY = 5;
-    strategy2(eNull, null, camera, () => 0);
+    const nullOk = strategy2(eNull, null, camera, () => 0);
     check(`strategy 2 tolerates a null marker list the same way as an empty one`,
-      eNull.goalX === 5 && eNull.goalY === 5);
+      nullOk === false && eNull.goalX === 5 && eNull.goalY === 5);
+
+    /* CS:0xE748/E88C: strategy 2 never persists in `entity.strategy` and falls
+     * back to the alternate nibble (or strategy 1) when markers are empty. */
+    const eNonSticky = new EntityA({ x: 50, y: 20, hp: 5 });
+    eNonSticky.state = eNonSticky.hp;
+    eNonSticky.goalX = 999; eNonSticky.goalY = 999;
+    eNonSticky.tick({ x: 100, y: 100 }, { ...descBaseZero(), seedPair: 0x22, seedWeight: 0 }, () => 0, false, camera, []);
+    check(`rolled strategy 2 does NOT stick in entity.strategy and falls back when markers empty (loc_E892)`,
+      eNonSticky.strategy === -1 && (eNonSticky.goalX !== 999 || eNonSticky.goalY !== 999),
+      `strategy=${eNonSticky.strategy} goal=${eNonSticky.goalX},${eNonSticky.goalY}`);
+    function descBaseZero() {
+      return { seedPair: 0x22, seedWeight: 0, stepCap: 4, speedCap: 4, fireByte: 0, flags: 0, zoneWeight: 127 };
+    }
   }
 
   /* ── tick()'s own dispatch: strategies 1/2 are wired, gated on `camera` ─
@@ -3137,8 +3144,8 @@ export function checkEntityA() {
     eCam2.strategy = 2;
     eCam2.goalX = 999; eCam2.goalY = 999;
     eCam2.tick({ x: 0, y: 0 }, descBase, () => 0, false, cam2, [{ x: 50, y: 30, type: 10 }]);
-    check(`tick() DOES route strategy 2 through strategy2() once both camera and markers are supplied`,
-      eCam2.goalX === 250 && eCam2.goalY === 130, `goal=${eCam2.goalX},${eCam2.goalY}`);
+    check(`tick() DOES route strategy 2 through strategy2() once both camera and markers are supplied (with -8 bias & jitter when steal flags == 0)`,
+      eCam2.goalX === 234 && eCam2.goalY === 114, `goal=${eCam2.goalX},${eCam2.goalY}`);
   }
 
   /* CS:0xE247's death fade — System A's OWN, distinct from System B's:
@@ -3445,8 +3452,8 @@ export function checkEntityA() {
       const objects = [{ x: 140, y: 80, type: 34, flag6: 1, dead: false, slot: 0 }];
       const e = new EntityA({ x: 148, y: 88 });
       strategy2(e, [marker], cam, () => 0, desc1, objects);
-      check('strategy2 both sets the goal AND attempts the theft in one call',
-        e.goalX === marker.x + cam.x && e.goalY === marker.y + cam.y
+      check('strategy2 both sets the goal (with -8 bias, no jitter when steal flags != 0) AND attempts the theft in one call',
+        e.goalX === marker.x + cam.x - 8 && e.goalY === marker.y + cam.y - 8
         && e.carriedType === 34, `goal=${e.goalX},${e.goalY} carried=${e.carriedType}`);
     }
     {
@@ -4787,13 +4794,32 @@ export async function checkWeaponsProjectiles(fetchRaw) {
    * while Power comes from the new world's file — and the weapon slots are
    * NOT cleared between worlds (CS:0x914c's only callers are full restarts).
    * So a CARRIED weapon can enter a world already at full spread. */
+  /* CS:0x366D: sublevel-A reload updates base from the new world's PWEAPONS
+   * while preserving the live carried +0x08 count; with no prevSt it falls
+   * back to boot PINNED_08. */
   const axeCarried = [0, 1, 2, 3].map((f) => volleySize(reloadWorld(sets[f][7])));
   const axeFresh   = [0, 1, 2, 3].map((f) => volleySize(armWeapon(sets[f][7])));
-  check(`a CARRIED axe gains spread in worlds 3-4; a freshly picked-up one does not`,
+  check(`reloadWorld boot fallback yields carried axe spread 1,1,3,3 vs fresh 1,1,1,1`,
     axeCarried.join(',') === '1,1,3,3' && axeFresh.join(',') === '1,1,1,1',
     `carried ${axeCarried.join(',')} vs fresh ${axeFresh.join(',')} — Power is ` +
     `per-world (${[0,1,2,3].map((f) => sets[f][7].power).join('/')}) while the ` +
-    `re-pinned count is fixed at ${PINNED_08[7]}. UNKNOWN_carried_weapon_volley`);
+    `boot fallback is ${PINNED_08[7]}.`);
+  const upgradedBomb = { ...armWeapon(sets[0][1]), count: 25 };
+  const afterReloadA = reloadWorld(sets[1][1], upgradedBomb);
+  check(`CS:0x366D: reloadWorld(w, prevSt) preserves live upgraded count (25) while updating base`,
+    afterReloadA.count === 25 && afterReloadA.base === sets[1][1].power,
+    `count=${afterReloadA.count} base=${afterReloadA.base}`);
+  {
+    const ars = new Arsenal(sets[0]);
+    ars.equip(0, 1);
+    ars.slots[0].st = { ...ars.slots[0].st, count: 25 };
+    ars.reloadWorld(sets[1], 1);   // sublevel B skips reload (CS:0x35E9)
+    const afterB = ars.slots[0].st.count;
+    ars.reloadWorld(sets[1], 0);   // sublevel A preserves live count
+    check(`CS:0x35E9/0x366D: Arsenal.reloadWorld keeps live upgrades across sublevel B and A transitions`,
+      afterB === 25 && ars.slots[0].st.count === 25 && ars.slots[0].st.base === sets[1][1].power,
+      `afterB=${afterB} afterA=${ars.slots[0].st.count} base=${ars.slots[0].st.base}`);
+  }
 
   /* ── the spawn itself ─────────────────────────────────────────────────── */
   const knife = sets[0][0];
@@ -5779,6 +5805,17 @@ export async function checkWeaponsProjectiles(fetchRaw) {
       p3.tag === 19 && p3.dir === 0 && p3.x === 50 && p3.y === 50,
       'CS:0x9E94 `[di+6]=0` / CS:0x9E99 `neg word[di]` — position untouched, ' +
       'matching "search from next tick"');
+    {
+      /* CS:0x9E7D-0x9E8D: staggered re-aim delays for entries 0/1/2: 12/8/4 ticks. */
+      const flips = [0, 1, 2].map((idx) => {
+        const hp = { tag: -19, x: 50, y: 50, dir: HUNTER_COAST_SENTINEL };
+        for (let t = 0; t < 20; t++) if (stepHunterCoast(hp, idx)) return t + 1;
+        return -1;
+      });
+      check('CS:0x9E8D: hunter coast re-aim delays stagger 12 / 8 / 4 ticks for entries 0 / 1 / 2',
+        flips.join(',') === '12,8,4' && HUNTER_COAST_REAIM_TABLE.join(',') === `${0x1b00},${0x1700},${0x1300}`,
+        `flips=${flips.join(',')}`);
+    }
 
     /* End to end through stepHunterArray: a freshly spawned (negative-tag)
      * hunter shot coasts, is drawn/stamped WHILE coasting (the shared tail),
@@ -7052,6 +7089,36 @@ export async function checkWeaponsProjectiles(fetchRaw) {
       'CS:0xa9e7 `cmp bp,0 / jns` jumps past the grid at CS:0xa9ec when the ' +
       'contact test reported a hit, so one creature cannot both hurt the hero ' +
       'and die to a projectile on the same tick. The tag decode never runs');
+  }
+  {
+    /* CS:0xACCC-0xACD6: stepCreatureDamage must forward `invuln` so shield and
+     * respawn protection block contact HP loss while still killing the enemy. */
+    const { p } = armed();
+    const h = new Health();
+    const before = h.target;
+    const toucher = { x: p.x + 12, y: p.y + 12, state: 20, alive: true, frame: 0, delay: 0 };
+    const r = stepCreatureDamage([toucher], { grid: new DamageGrid(), cam: { x: 0, y: 0 },
+      health: h, hero: { x: p.x, y: p.y, state: p.stateIndex }, decodeTag: () => null, invuln: 1 });
+    check(`CS:0xACCC: stepCreatureDamage forwards invuln — no hero HP loss, creature still dies`,
+      r.touched === 1 && h.target === before && toucher.state < 0,
+      `hp ${before}->${h.target} touched=${r.touched} enemyState=${toucher.state}`);
+  }
+  {
+    /* CS:0xA90B-0xA9E3: InvulnAura orbits 4 orbs via AURA_ORBIT, draws 87..90,
+     * and stamps tag 0xFE into the DamageGrid. */
+    const g = new DamageGrid();
+    const aura = new InvulnAura();
+    aura.start();
+    const drawn = aura.step({ x: 100, y: 80 }, { x: 0, y: 0 }, g, 1);
+    const hasFe = g.buf.includes(0xfe);
+    check(`CS:0xA931: InvulnAura draws 4 orbs (sprites 87..90) and stamps 0xFE into DamageGrid`,
+      drawn.length === 4 && hasFe
+      && AURA_ORBIT.length === 32
+      && drawn.every((d) => d.sprite >= 87 && d.sprite <= 90),
+      `orbs=${drawn.length} sprites=${drawn.map((d) => d.sprite)} hasFe=${hasFe}`);
+    const drawnTock0 = aura.step({ x: 100, y: 80 }, { x: 0, y: 0 }, g, 0);
+    check(`CS:0xA98B: InvulnAura anim advances on !tock (tock=0)`,
+      aura.anim === 1 && drawnTock0.length === 4, `anim=${aura.anim}`);
   }
   {
     /* The grid is per-tick scratch: CS:0xACF6 zeroes all 1600 bytes at 0x01CC,
@@ -8372,8 +8439,8 @@ export async function checkWeaponsProjectiles(fetchRaw) {
         if (fx.length) frames.push(fx[0].sprite);
         ticks++;
       }
-      check(`the block breaks after 4 frames at HALF speed, then plane A goes to 1`,
-        solidBefore === 1 && frames.join() === '0,1,1,2,2,3,3' && ticks === 7
+      check(`the block breaks after 4 frames at HALF speed (World 4 base 0x208 = 520), then plane A goes to 1`,
+        solidBefore === 1 && frames.join() === '520,521,521,522,522,523,523' && ticks === 7
           && new Set(frames).size === BREAK_FRAMES
           && planeB[cell] === 0 && planeA[cell] === 1
           && d.restore.length === 1 && d.broken === 1,
@@ -8431,14 +8498,11 @@ export async function checkWeaponsProjectiles(fetchRaw) {
       `put. PLEV4A places 120 destructible cells against 100 restore ` +
       `entries, so that is reachable in shipped data`);
 
-    check(`the break sprite base is an UNINITIALISED read, and is recorded as one`,
-      SPRITE_BASE_DS === 0x158 && SPRITE_BASE_VALUE === 0 && BREAK_FRAMES === 4,
-      'DS:0x158 is read once (CS:0x7533 `add ax,[0x158]`) and written nowhere ' +
-      'in any of the eight binaries at either alignment — the only other ' +
-      '`58 01` in the image is `cmp ax,0x158`, an immediate. So it holds ' +
-      'whatever BSS holds, and the drawn sprite is the frame index itself. ' +
-      'The port reproduces the uninitialised read rather than inventing a ' +
-      'designed base, exactly as the plane-A out-of-range note does');
+    check(`CS:0x2C64/DS:0xE8DA: destructible break sprite base is 0x207 (worlds 1-3) and 0x208 (world 4)`,
+      SPRITE_BASE_DS === 0x158 && SPRITE_BASE_VALUE === 0x207 && BREAK_FRAMES === 4
+      && spriteBaseForWorld(1) === 519 && spriteBaseForWorld(3) === 519
+      && spriteBaseForWorld(4) === 520,
+      `w1=${spriteBaseForWorld(1)} w3=${spriteBaseForWorld(3)} w4=${spriteBaseForWorld(4)}`);
 
     /* ── THE HAZARD'S EMITTER: is it in any shipped level? ──────────────── */
     {
@@ -9509,14 +9573,11 @@ export async function checkWeaponsProjectiles(fetchRaw) {
 
       const cats = new Uint8Array(256); cats[21] = CATEGORY.KEY;
 
-      /* CS:0x5B38's box is EXCLUSIVE on all four sides. Placing an object so
-       * the hot point lands EXACTLY on its minX (objX-4 == hotX) must miss;
-       * one pixel further in must hit. Read fresh off CS:0x5b5b `jge reject`
-       * and CS:0x5b77 `jg ACCEPT` this session — not carried from an older,
-       * looser "inclusive" note. */
-      const onMinX = { x: hot.x + 4, y: hot.y, type: 5, dead: false, flag6: 1 };
-      const oneIn  = { x: hot.x + 3, y: hot.y, type: 5, dead: false, flag6: 1 };
-      check('objectNearHotPoint (CS:0x5B38) is EXCLUSIVE at the near edge',
+      /* CS:0x5B38 compares strictly against RAW [g_hero_x]/[g_hero_y] —
+       * CS:0x5B50/0x5B52 clobber the +0x10/+0x28 added at CS:0x5B3B. */
+      const onMinX = { x: hero.x + 4, y: hero.y, type: 5, dead: false, flag6: 1 };
+      const oneIn  = { x: hero.x + 3, y: hero.y, type: 5, dead: false, flag6: 1 };
+      check('objectNearHotPoint (CS:0x5B38) is EXCLUSIVE at the near edge (raw hero coords)',
         !objectNearHotPoint([onMinX], hero) && objectNearHotPoint([oneIn], hero));
       check('objectNearHotPoint ignores category — ANY live, on-screen object counts',
         objectNearHotPoint([{ ...oneIn, type: 0 }], hero));
@@ -9538,14 +9599,15 @@ export async function checkWeaponsProjectiles(fetchRaw) {
       check('...and still rejects one pixel past it',
         scanForKey([oneOut], cats, hero) === null);
 
+      const hotIn = { x: hot.x + 3, y: hot.y, type: 5, dead: false, flag6: 1 };
       check('scanForKey skips a non-key category in the box, keeps scanning',
-        scanForKey([{ ...oneIn, type: 5 }, { ...oneIn, type: 21 }], cats, hero)?.type === 21);
+        scanForKey([{ ...hotIn, type: 5 }, { ...hotIn, type: 21 }], cats, hero)?.type === 21);
 
       /* CS:0x60C3-0x60CA — a type >= 0xC0 (weapon) inside the box does not
        * get skipped like an ordinary category mismatch; it ABORTS THE WHOLE
        * SCAN, so a real key later in scan order becomes unreachable. */
-      const weapon = { ...oneIn, type: 0xc0 };
-      const realKey = { ...oneIn, type: 21 };
+      const weapon = { ...hotIn, type: 0xc0 };
+      const realKey = { ...hotIn, type: 21 };
       check('scanForKey ABORTS on a weapon in the box (CS:0x60C7) — does not skip it',
         scanForKey([weapon, realKey], cats, hero) === null,
         'a real key placed AFTER a weapon in scan order must be unreachable ' +
@@ -9554,9 +9616,9 @@ export async function checkWeaponsProjectiles(fetchRaw) {
         scanForKey([realKey, weapon], cats, hero) === realKey);
 
       check('scanForKey returns the FIRST match, not the last',
-        scanForKey([{ ...oneIn, type: 21 }, { ...oneIn, type: 22 }], cats, hero)?.type === 21);
+        scanForKey([{ ...hotIn, type: 21 }, { ...hotIn, type: 22 }], cats, hero)?.type === 21);
       check('scanForKey skips dead and off-screen candidates',
-        scanForKey([{ ...oneIn, type: 21, dead: true }, { ...oneIn, type: 21, flag6: 0 }],
+        scanForKey([{ ...hotIn, type: 21, dead: true }, { ...hotIn, type: 21, flag6: 0 }],
                    cats, hero) === null);
 
       /* collectKey — CS:0x6100-0x610D: the shown slot, overwritten. */
@@ -9725,21 +9787,18 @@ export async function checkWeaponsProjectiles(fetchRaw) {
           held.state === ST.CROUCH);
 
         const p = forceGround();
-        const hot = keyHotPoint({ x: 56, y: 9 * 16 });
-        const nearby = { x: hot.x, y: hot.y, type: 0, dead: false, flag6: 1 };
+        const nearby = { x: 56, y: 9 * 16, type: 0, dead: false, flag6: 1 };
         p.tick(ladderMap, I({ down: true }), null, 1, { objects: [nearby], cats, inventory: [] });
-        check('...but an object near the hot point sends the hero to CROUCH instead',
+        check('...but an object near raw hero coords (CS:0x5B50) sends the hero to CROUCH instead',
           p.state === ST.CROUCH);
 
         /* Regression guard: a non-null `pickup` context alone must not block
-         * ladder descent — only an object actually INSIDE the hot-point box
-         * does. Without this, a future widening of objectNearHotPoint's box
-         * could silently kill ladder descent everywhere `pickup` is passed
-         * (i.e. always, in real play) and nothing here would fail. */
+         * ladder descent — only an object actually INSIDE the CS:0x5B38 box
+         * does. */
         const far = forceGround();
-        const farObj = { x: hot.x + 200, y: hot.y + 200, type: 0, dead: false, flag6: 1 };
+        const farObj = { x: 56 + 200, y: 9 * 16 + 200, type: 0, dead: false, flag6: 1 };
         far.tick(ladderMap, I({ down: true }), null, 1, { objects: [farObj], cats, inventory: [] });
-        check('a live object OUTSIDE the hot-point box still lets the hero descend',
+        check('a live object OUTSIDE the CS:0x5B38 box still lets the hero descend',
           far.state === ST.CLIMB);
       }
 
@@ -9765,6 +9824,35 @@ export async function checkWeaponsProjectiles(fetchRaw) {
         const fired = after(I({ fire: true, right: true }));
         check('...and the forced tick skips the ladder-fire branch (no state 24, same step)',
           fired.y === 144 - CLIMB_STEP && fired.st === PS.CLIMB, JSON.stringify(fired));
+      }
+      {
+        /* CS:0x4A56/5A46/5C8A: ground ladder mounts clear ladderFacing (DS:0x378). */
+        const lm = { planeA: new Uint8Array(N), planeB: new Uint8Array(N), widthPx: 4096, heightPx: 1024 };
+        for (let r = 2; r < 12; r++) lm.planeB[r * MAP_COLS + 2] = 2;
+        for (let c = 0; c < 6; c++) lm.planeB[12 * MAP_COLS + c] = 1;
+        const q = new Player(64, 144); q.state = ST.GROUND; q.stateIndex = PS.IDLE;
+        q.ladderFacing = -1;
+        q.tick(lm, I({ up: true }), null, 1, null);
+        check('CS:0x4A56: ground idle-UP ladder mount clears stale ladderFacing',
+          q.state === ST.CLIMB && q.ladderFacing === 0, `state=${q.state} lf=${q.ladderFacing}`);
+
+        /* CS:0x5A21: walk UP uses overlapping [0x0C, 0x14] window on row 0 only. */
+        const wm = { planeA: new Uint8Array(N), planeB: new Uint8Array(N), widthPx: 4096, heightPx: 1024 };
+        wm.planeB[9 * MAP_COLS + 3] = 2;   // row 0, col 3 (x=96)
+        for (let c = 0; c < 6; c++) wm.planeB[12 * MAP_COLS + c] = 1;
+        const qw = new Player(64 + 0x0c, 144); qw.state = ST.GROUND; qw.stateIndex = PS.WALK_R;
+        qw.tick(wm, I({ up: true }), null, 1, null);
+        check('CS:0x5A21/5C65: walk UP grabs col+1 ladder at sub-x 0x0C (overlapping window)',
+          qw.state === ST.CLIMB && qw.x === 96, `state=${qw.state} x=${qw.x}`);
+
+        /* CS:0x4A23: idle UP at sub >= 0x10 requires BOTH row 0 and row 1 at col+1. */
+        const im = { planeA: new Uint8Array(N), planeB: new Uint8Array(N), widthPx: 4096, heightPx: 1024 };
+        im.planeB[9 * MAP_COLS + 3] = 2;   // row 0 only, missing row 1
+        for (let c = 0; c < 6; c++) im.planeB[12 * MAP_COLS + c] = 1;
+        const qi = new Player(64 + 0x12, 144); qi.state = ST.GROUND; qi.stateIndex = PS.IDLE;
+        qi.tick(im, I({ up: true }), null, 1, null);
+        check('CS:0x4A23: idle UP at sub >= 0x10 rejects single-row col+1 ladder',
+          qi.state === ST.GROUND, `state=${qi.state}`);
       }
 
       {
@@ -11838,7 +11926,7 @@ export function checkMarkers() {
  * Imported here rather than at the top of the file per this pass's own
  * instructions (append-only; do not restructure the existing import block). */
 import { Statues, populateStatueTable, inStatueWindow, wakeRollPasses,
-         steerStep, MAP_COLS, PLANE_SIZE, TILE_A, TILE_B, STATUE_WORLD,
+         seedForWake, steerStep, MAP_COLS, PLANE_SIZE, TILE_A, TILE_B, STATUE_WORLD,
          STATUE_SUBLEVEL, WAKE_DECOR_TILE, WAKE_STATE, WINDOW_COLS,
          WINDOW_ROWS, WAKE_GATE, STEP_X_MIN, STEP_X_MAX, STEP_Y_MIN,
          STEP_Y_MAX, IDLE_TABLE, FACING_OFFSET,
@@ -11936,10 +12024,14 @@ export function checkStatue() {
       planeA[idx] === WAKE_DECOR_TILE && planeA[idx + MAP_COLS] === WAKE_DECOR_TILE);
     const spawned = statues.slots.find((s) => s.state === WAKE_STATE);
     check('waking allocates into the runtime pool at WAKE_STATE (32)', !!spawned && statues.live === 1);
-    check('tile 0x23 seeds x=worldX, y=worldY, stepX=0, stepY=-4, phase=0 (no X nudge)',
+    check('CS:0x7E23: tile 0x23 seeds x=worldX, y=worldY, stepX=-4, stepY=0, phase=0',
       spawned && spawned.x === 5 * 32 && spawned.y === 5 * 16
-      && spawned.stepX === 0 && spawned.stepY === -4 && spawned.phase === 0,
+      && spawned.stepX === -4 && spawned.stepY === 0 && spawned.phase === 0,
       JSON.stringify(spawned));
+    const sB = seedForWake(TILE_B, 100, 200);
+    check('CS:0x7DEA: tile 0x24 seeds x=worldX+1, y=worldY, stepX=4, stepY=0, phase=2',
+      sB.x === 101 && sB.y === 200 && sB.stepX === 4 && sB.stepY === 0 && sB.phase === 2,
+      JSON.stringify(sB));
 
     const rngNoPass = { next: () => WAKE_GATE + 1 };   // one over the gate -> defers
     const statues2 = new Statues();
@@ -12364,9 +12456,8 @@ export function checkCe64() {
       + `(${SPIT_WINDUP_SPRITE}) — no facing, no animation`,
       drawnSprites.length === SPIT_WINDUP_TICKS && drawnSprites.every((s) => s === SPIT_WINDUP_SPRITE),
       JSON.stringify(drawnSprites));
-    check('⚠️ NOT CUMULATIVE: after exactly 10 ticks, y === originY - 1 — a `y += vy` port would '
-      + 'land at originY - 55 instead (the sum of -10 through -1)',
-      p.y === p.originY - 1, `y=${p.y} originY=${p.originY}`);
+    check('CS:0x8234: cumulative windup — after exactly 10 ticks, y === originY - 55 (35 for creatureY=100)',
+      p.y === 35, `y=${p.y} originY=${p.originY}`);
     check(`the 10th tick ARMS: state===SPIT_ARM_HP(${SPIT_ARM_HP}), steps===SPIT_ARM_STEPS(${SPIT_ARM_STEPS}), `
       + 'vx=vy=0', p.state === SPIT_ARM_HP && p.steps === SPIT_ARM_STEPS && p.vx === 0 && p.vy === 0,
       JSON.stringify(p));
@@ -12439,27 +12530,23 @@ export function checkCe64() {
     check('the (-4,-4) position nudge is applied EXACTLY ONCE, on the death-transition tick itself',
       p.x === 40 - 4 && p.y === 40 - 4, `x=${p.x} y=${p.y}`);
 
-    /* Run it again with the SAME overlapping hero — the death sequence, once
-     * entered, must not re-nudge or re-award on later ticks. */
+    /* Run it again with the SAME overlapping hero — the death sequence drifts
+     * by (vx, vy) (CS:0x82C0-0x82C8) and does NOT re-award. */
+    const rx = p.vx, ry = p.vy;
     spits.step({ x: 0, y: 0 }, overlappingHero, 0, health, new DamageGrid(), missDecode, { score: scoreSpy });
-    check('once in the death sequence, later ticks do NOT re-nudge or re-award',
-      p.x === 40 - 4 && p.y === 40 - 4 && scoreSpy.calls.length === 1);
+    check('once in the death sequence, later ticks drift by (vx, vy) and do NOT re-award (CS:0x82C0)',
+      p.x === 36 + rx && p.y === 36 + ry && scoreSpy.calls.length === 1 && rx < 0 && ry < 0);
   }
 
-  /* (k) The death sequence: independently RE-DERIVE the arithmetic rather
-   * than trust the task's own summary. sprite = SPIT_DEATH_SPRITE_BASE(91) +
-   * deathFrame, deathFrame runs 0..SPIT_DEATH_FRAMES-1(17), so the LAST
-   * sprite drawn is 91+17 = 108, and the span 91..108 holds exactly
-   * 108-91+1 = 18 distinct sprites — matching SPIT_DEATH_FRAMES exactly, not
-   * off by one in either direction. The slot frees on the SAME tick it draws
-   * the final sprite (108), not the tick after. */
+  /* (k) The death sequence: CS:0x82EF-0x8303 draws sprites 91..107 inclusive
+   * (17 frames: frame decrements -1 -> -18 and frees when <= 0xEE / -18). */
   {
-    check(`re-derived arithmetic, not trusted: SPIT_DEATH_SPRITE_BASE(${SPIT_DEATH_SPRITE_BASE}) + `
-      + `(SPIT_DEATH_FRAMES(${SPIT_DEATH_FRAMES})-1) === 108, and that span holds exactly `
-      + `${SPIT_DEATH_FRAMES} distinct sprites (108-91+1=${108 - 91 + 1})`,
-      SPIT_DEATH_SPRITE_BASE + (SPIT_DEATH_FRAMES - 1) === 108
+    check(`CS:0x82EF-0x8303: SPIT_DEATH_SPRITE_BASE(${SPIT_DEATH_SPRITE_BASE}) + `
+      + `(SPIT_DEATH_FRAMES(${SPIT_DEATH_FRAMES})-1) === 107, and that span holds exactly `
+      + `${SPIT_DEATH_FRAMES} distinct sprites (107-91+1=17)`,
+      SPIT_DEATH_SPRITE_BASE + (SPIT_DEATH_FRAMES - 1) === 107
       && (SPIT_DEATH_SPRITE_BASE + (SPIT_DEATH_FRAMES - 1)) - SPIT_DEATH_SPRITE_BASE + 1 === SPIT_DEATH_FRAMES
-      && SPIT_DEATH_SPRITE_BASE === 91 && SPIT_DEATH_FRAMES === 18);
+      && SPIT_DEATH_SPRITE_BASE === 91 && SPIT_DEATH_FRAMES === 17);
 
     const spits = new Ce64Spits({ next: () => 0 });
     spits.spits.push({ x: 0, y: 0, originY: 0, vx: 0, vy: 0, frame: -1, state: 1, steps: 0 });
@@ -13162,25 +13249,20 @@ export function checkSelectorTwo() {
     check('CS:0xB152: frame stays 0 until b290 kicks it (no shipped reload has yet expired)',
       e.frame === 0);
 
-    /* Drive the reload timer to expiry: seeded (16-8)<<2=32 ticks. */
-    for (let i = 0; i < 32; i++) pool.step(cam, farHero, 0, health, grid, missDecode, 1, noop, noop, {});
+    /* Drive the reload timer to expiry with tock=0 so b144 stays on frame 1 (CS:0xB14B). */
+    for (let i = 0; i < 32; i++) pool.step(cam, farHero, 0, health, grid, missDecode, 0, noop, noop, {});
     check('CS:0xB29B: on reload expiry, b290 kicks frame to 1', e.frame === 1, e.frame);
 
     check('rockSettle starts empty', pool.rockSettle.live === 0);
-    /* Two more tock=0 ticks: frame 1->2->3, the last one signals the drop. */
-    pool.step(cam, farHero, 0, health, grid, missDecode, 0, noop, noop, {});
+    /* Two more tock=1 ticks: frame 1->2->3, the last one signals the drop. */
+    pool.step(cam, farHero, 0, health, grid, missDecode, 1, noop, noop, {});
     check('frame 1->2, no drop yet', e.frame === 2 && pool.rockSettle.live === 0, e.frame);
-    pool.step(cam, farHero, 0, health, grid, missDecode, 0, noop, noop, {});
-    /* `SelectorTwoSpawns.step()` runs the rock pools' own physics AFTER the
-     * entity loop each call — matching CLAUDE.md's own main-loop ordering
-     * (`CS:0xAD88` at `0x0223` runs before `b1c2`'s walker at `0x022D`), so
-     * a rock spawned THIS tick is also stepped once (`y+=2`) before this
-     * check ever observes it. */
+    pool.step(cam, farHero, 0, health, grid, missDecode, 1, noop, noop, {});
     check('CS:0xB161: frame reaches EXACTLY 3 -> a settle rock drops, muzzle x+0xa,y+0x12 (+2 same-tick fall step)',
       e.frame === 3 && pool.rockSettle.live === 1 &&
       pool.rockSettle.slots.some((s) => s && s.x === 500 + 0xa && s.y === 300 + 0x12 + 2),
       JSON.stringify(pool.rockSettle.slots));
-    pool.step(cam, farHero, 0, health, grid, missDecode, 0, noop, noop, {});
+    pool.step(cam, farHero, 0, health, grid, missDecode, 1, noop, noop, {});
     check('CS:0xB163: frame > 3 resets to 0, only ONE rock per reload cycle',
       e.frame === 0 && pool.rockSettle.live === 1);
   }
@@ -13192,10 +13274,6 @@ export function checkSelectorTwo() {
     const health = new Health();
     const farHero = { x: 100000, y: 100000, state: 0 };
     const missDecode = () => { throw new Error('must not be called on an empty grid cell'); };
-    /* Camera keeps the muzzle point ON-SCREEN — `RockBurstPool.step()` runs
-     * in the SAME tick as the drop (same ordering rationale as test (i)
-     * above), and an off-screen spawn would be silently culled before this
-     * check ever observes it. */
     const cam = { x: 600, y: 300 };
     const noop = () => {};
 
@@ -13207,19 +13285,27 @@ export function checkSelectorTwo() {
     pool.step(cam, farHero, 0, health, grid, missDecode, 1, noop, noop, {});
     const e = pool.slots[0].entities[0];
     const reload = (16 - 0xc) << 2;
-    for (let i = 0; i < reload; i++) pool.step(cam, farHero, 0, health, grid, missDecode, 1, noop, noop, {});
+    for (let i = 0; i < reload; i++) pool.step(cam, farHero, 0, health, grid, missDecode, 0, noop, noop, {});
     check('b2f3 kicks frame to 1 on reload expiry', e.frame === 1, e.frame);
-    pool.step(cam, farHero, 0, health, grid, missDecode, 0, noop, noop, {});
-    pool.step(cam, farHero, 0, health, grid, missDecode, 0, noop, noop, {});
-    /* Muzzle x+3,y+0xb = (703,411); the SAME-tick RockBurstPool step then
-     * applies position+=velocity (CS:0xB3F0) AND, since this is a tock===0
-     * tick, gravity/drag (CS:0xB441-B458): vy 4->5, |vx| 4->3. */
+    pool.step(cam, farHero, 0, health, grid, missDecode, 1, noop, noop, {});
+    pool.step(cam, farHero, 0, health, grid, missDecode, 1, noop, noop, {});
+    /* Muzzle x+3,y+0xb = (703,411); SAME-tick RockBurstPool step on tock=1 applies
+     * position+=velocity (no gravity/drag on tock=1 -> vy stays 4, |vx| stays 4). */
     check('CS:0xB2EB: frame reaches 3 -> TWO rock-burst pieces drop, muzzle x+3,y+0xb, {vx:+/-4,vy:4}',
       e.frame === 3 && pool.rockBurst.live === 2 &&
-      pool.rockBurst.slots.filter(Boolean).every((s) => s.y === 411 + 4 && s.vy === 5) &&
-      pool.rockBurst.slots.filter(Boolean).some((s) => s.x === 703 + 4 && s.vx === 3) &&
-      pool.rockBurst.slots.filter(Boolean).some((s) => s.x === 703 - 4 && s.vx === -3),
+      pool.rockBurst.slots.filter(Boolean).every((s) => s.y === 411 + 4 && s.vy === 4) &&
+      pool.rockBurst.slots.filter(Boolean).some((s) => s.x === 703 + 4 && s.vx === 4) &&
+      pool.rockBurst.slots.filter(Boolean).some((s) => s.x === 703 - 4 && s.vx === -4),
       JSON.stringify(pool.rockBurst.slots.filter(Boolean)));
+    /* CS:0xAD88: freezeTimer != 0 forces effTock = 0, freezing b2c7. */
+    pool.step(cam, farHero, 10, health, grid, missDecode, 1, noop, noop, {});
+    check('CS:0xAD88: freezeTimer != 0 freezes handlerA (b2c7 frame stays 3)',
+      e.frame === 3, `frame=${e.frame}`);
+    /* CS:0xB83D: World 4 classes 1,4,5 use handlerA 'b83d'. */
+    check('CS:0xB83D: World 4 classes 1,4,5 map to handlerA b83d',
+      CLASS_TABLES_B[4][1].handlerA === 'b83d'
+      && CLASS_TABLES_B[4][4].handlerA === 'b83d'
+      && CLASS_TABLES_B[4][5].handlerA === 'b83d');
   }
 
   return results;
@@ -13246,16 +13332,16 @@ export function checkRockfall() {
    * fixed together; a stale copy of either would fail the other. */
   {
     const pool = new RockSettlePool();
-    check('spawn() seeds lifetime=0x37, type=0 (CS:0xB1AD/B1B2)',
-      pool.spawn(100, 200) === true && pool.slots[0].lifetime === 0x37 && pool.slots[0].type === 0);
+    check('spawn() seeds lifetime=0x37, type=1 (CS:0xB1AD/B1B2)',
+      pool.spawn(100, 200) === true && pool.slots[0].lifetime === 0x37 && pool.slots[0].type === 1);
     const drawn = [];
     pool.step({ x: 0, y: 0 }, 0, drawn);
     check('CS:0xB16E: worldY += 2 every tick (no ground below -> not reverted)',
       pool.slots[0].y === 202, pool.slots[0].y);
-    check('CS:0xB205/B20A: tock===0 -> type does NOT advance', pool.slots[0].type === 0);
+    check('CS:0xB205/B20A: tock===0 -> type does NOT advance', pool.slots[0].type === 1);
     pool.step({ x: 0, y: 0 }, 1, drawn);
-    check('CS:0xdf44 read live: {531,532,533,532} — tock!=0: type advances 0->1, sprite = 532',
-      pool.slots[0].type === 1 && drawn.some((d) => d.sprite === 532), drawn);
+    check('CS:0xdf44 read live: {531,532,533,532} — draws pre-advance sprite (532), then advances type 1->2',
+      pool.slots[0].type === 2 && drawn.some((d) => d.sprite === 532), drawn);
     check('10 slots, refused past capacity', (() => {
       for (let i = 0; i < 9; i++) pool.spawn(i, i);
       return pool.spawn(999, 999) === false && pool.refused === 1;
@@ -15018,12 +15104,30 @@ export function checkInventoryPanel() {
     + 'the empty-slot shl)', panelIconSprite(INVENTORY_EMPTY) === null);
   check('an ordinary key type resolves through the plain 170+type formula, '
     + 'unremapped (e.g. type 1 -> sprite 171)', panelIconSprite(1) === 171);
-  check('CS:0x1ef7-0x1f05: descriptor sprite 279 (0x117, the "magical gem" '
-    + 'popup-only icon) remaps to 0xb7(183) inside this panel',
-    panelIconSprite(279 - 170) === 0xb7);
-  check('CS:0x1efd-0x1f0a: descriptor sprite 280 (0x118, the "treasure '
-    + 'chest" popup-only icon) remaps to 0xcc(204) inside this panel',
-    panelIconSprite(280 - 170) === 0xcc);
+  check('CS:0x1EF7-0x1F0D: descriptor sprite 279 (0x117, magical gem) remaps to 0xcc(204)',
+    panelIconSprite(279 - 170) === 0xcc);
+  check('CS:0x1EF7-0x1F05: descriptor sprite 280 (0x118, treasure chest) remaps to 0xb7(183)',
+    panelIconSprite(280 - 170) === 0xb7);
+  {
+    const clk = new ObjectAnimClock();
+    clk.frame39d = 2;
+    check('CS:0x16AC-0x16E3: sprites 279/280 animate via DS:0xDF9E/DF96 with -8 Y offset',
+      animatedObjectSprite(279, clk) === 398 && animatedObjectSprite(280, clk) === 401
+      && animatedObjectYOffset(279) === -8 && animatedObjectYOffset(280) === -8
+      && animatedObjectYOffset(253) === 0);
+    const drops = [];
+    const tb = new TreasureBurst(new GodsRandom(1));
+    const ok = triggerChest118Hoard(
+      { x: 100, y: 100, dead: false, flag6: 1 },
+      { x: 100, y: 100 }, { bar: 24 }, false,
+      (id, x, y) => drops.push({ id, x, y }), tb);
+    check('CS:0x16F9: World 3B chest 0x118 spawns 28 hoard items + 10-item burst',
+      ok === true && drops.length === 28 && tb.active === true && drops[0].x === 0xd40 && drops[0].y === 0x320,
+      `ok=${ok} drops=${drops.length}`);
+    check('DS:0xE626: portal sprites for worlds 1-4 are [538,534,539,555]',
+      portalSpriteForWorld(1) === 538 && portalSpriteForWorld(2) === 534
+      && portalSpriteForWorld(3) === 539 && portalSpriteForWorld(4) === 555);
+  }
   check('the remap window is EXACTLY {279,280} — the neighbouring sprites '
     + '278 and 281 pass through unremapped',
     panelIconSprite(278 - 170) === 278 && panelIconSprite(281 - 170) === 281);
@@ -15035,9 +15139,9 @@ export function checkInventoryPanel() {
    * the time crouch is ever entered — never genuinely 0 in play. ────────── */
   {
     const p = new InventoryPanel();
-    check('boots with the highlight not visible (selector 0, counter 0, '
-      + 'delta 0 — DS:0x350/0x352 both zeroed at level load, CS:0x8ece/0x8ed9)',
-      !p.isHighlighted(0) && p.counter === 0 && p.delta === 0);
+    check('boots with the highlight not visible (selector 0, counter -1, '
+      + 'delta 0 — CS:0x8ece writes 0xFF, CS:0x8ed9 writes 0)',
+      !p.isHighlighted(0) && p.counter === -1 && p.delta === 0);
 
     p.step(false);   // the hero is never crouching at spawn
     check('one non-crouch tick arms delta=-1 (CS:0x1e06) and the SAME-tick '
@@ -15602,22 +15706,16 @@ export function checkLevers() {
     const seen = [];
     for (let i = 0; i < 6; i++) {
       seen.push(lt.spriteFor(objs[0], 1));
-      const typeBefore = objs[0].type;
+      const typeBefore = levers[0].type;
       lt.step();
-      if (objs[0].type !== typeBefore) seen.push('TOGGLE');
+      if (levers[0].type !== typeBefore) seen.push('TOGGLE');
     }
     check('the world-1 table is read in order {410,411,289,411,410}, then goes '
-      + 'idle (null); the type flips exactly between reading the table\'s own '
-      + 'MIDDLE (index 2) entry and its index-3 entry — matching CS:0x1D6B\'s '
-      + '`cmp [0x3a2],3`',
+      + 'idle (null); lever.type flips between index 2 and 3 (CS:0x1D6B)',
       JSON.stringify(seen) === JSON.stringify([410, 411, 289, 'TOGGLE', 411, 410, null]),
       JSON.stringify(seen));
-    check('the toggled type is the XOR of the original (118 -> 119), and the '
-      + 'table\'s own middle entry (289) really is 170+119 — the object\'s OWN '
-      + 'post-toggle sprite, confirmed independently of the toggle logic',
-      objs[0].type === 119 && SPECIAL_LEVER_ANIM[1][2] === 170 + 119);
-    check('the lever-table record toggled in lockstep with the object',
-      levers[0].type === 119);
+    check('CS:0x10BA/0x1D6B: runtime obj.type stays 118 (even) while lever-table entry flips to 119',
+      objs[0].type === 118 && levers[0].type === 119 && SPECIAL_LEVER_ANIM[1][2] === 289);
     check('after 5 real phases the animation re-arms (goes idle) — a 6th '
       + 'call reports no override at all', lt.spriteFor(objs[0], 1) === null
       && lt.animating() === false);
@@ -15626,6 +15724,11 @@ export function checkLevers() {
         lt.latchTick(false); lt.latchTick(true);
         const objs2 = [lever(100, 200)], levers2 = [table(100, 200)];
         return lt.tick(objs2, cats, levers2, { x: 100, y: 200 }) === true;
+      })());
+    check('a second pull on the same special lever re-arms the 5-frame animation',
+      (() => {
+        lt.latchTick(false); lt.latchTick(true);
+        return lt.tick(objs, cats2, levers, hero) === true && lt.animating() === true;
       })());
   }
 
@@ -15691,8 +15794,8 @@ export function checkTitleMenu() {
     const m = new TitleMenu();
     check('starts at cursor 0', m.cursor === 0);
     const up1 = press(m, 'up');
-    check('UP clamps at 0, does not wrap to the last option — CS:0x2D18, and plays the click sfx',
-      up1.sfx === MENU_CLICK_SFX && m.cursor === 0);
+    check('UP clamps at 0, does not wrap to the last option — CS:0x2D53-0x2D5F suppresses click at boundary',
+      up1 === null && m.cursor === 0);
     check('DOWN advances one at a time', press(m, 'down').sfx === MENU_CLICK_SFX && m.cursor === 1);
     press(m, 'down');
     check('DOWN clamps at the last option, does not wrap — CS:0x2D28', m.cursor === 2);
@@ -17156,23 +17259,27 @@ export function checkTally() {
     check('no award on the very first step (still summarizing)',
       t.step(false) === 0 && t.phase === 'summary');
 
-    for (let i = 1; i < WAIT_AFTER_SUMMARY_TICKS - 1; i++) t.step(false);
-    check(`still in 'summary' one tick before the ${WAIT_AFTER_SUMMARY_TICKS}-tick wait elapses`,
-      t.phase === 'summary');
-    t.step(false);   // the WAIT_AFTER_SUMMARY_TICKS-th step — the wait elapses on this call
-    check("moves to 'countdown' the instant the summary wait elapses",
-      t.phase === 'countdown');
+    /* CS:0x65C3/0x6639/0x6697: 3 summary reveal stages (Lives, Health, Money),
+     * each waiting WAIT_AFTER_SUMMARY_TICKS (30) = 90 ticks total. */
+    const totalSummaryTicks = WAIT_AFTER_SUMMARY_TICKS * 3;
+    for (let i = 1; i < totalSummaryTicks - 1; i++) t.step(false);
+    check(`still in 'summary' one tick before the ${totalSummaryTicks}-tick 3-stage reveal elapses`,
+      t.phase === 'summary' && t.revealStage === 3);
+    t.step(false);   // the 90th step — the 3rd reveal wait elapses on this call
+    check("moves to 'countdown' the instant the 3-stage summary wait elapses",
+      t.phase === 'countdown' && t.sfxPending && t.sfxId === 0x52f);
 
-    let totalAwarded = 0, steps = 0, sfxFired = 0;
+    let totalAwarded = 0, steps = 0, sfxFired = 0, allCountdownTickSfx = true;
     while (t.phase === 'countdown' && steps < 1000) {
       const before = t.pool;
       const award = t.step(false);
       totalAwarded += award;
-      if (t.sfxPending) sfxFired++;
+      if (t.sfxPending) { sfxFired++; if (t.sfxId !== 0x511) allCountdownTickSfx = false; }
       check('each countdown step decrements by at most POOL_STEP (90) — '
         + 'CS:0x66fd-0x6798', before - t.pool <= POOL_STEP && before - t.pool > 0);
       steps++;
     }
+    check('countdown SFX is 0x0511 (CS:0x677B), not 0x052F', sfxFired > 0 && allCountdownTickSfx);
     check('the countdown terminates (does not run away)', steps < 1000);
     check('the pool reaches EXACTLY 0, never negative — the original\'s own '
       + '90/10/1 downgrade exists precisely so this lands on zero',
@@ -17205,9 +17312,8 @@ export function checkTally() {
     // Drive straight through summary+countdown+wait (pool is 0 throughout,
     // so countdown is skipped entirely — see the empty-pool branch below).
     check('a zero-bonus exit skips the countdown phase entirely (summary '
-      + 'goes straight to wait, matching CS:0x66fd never firing when the '
-      + 'pool is already 0)',
-      (() => { for (let i = 0; i < WAIT_AFTER_SUMMARY_TICKS; i++) t.step(false); return t.phase === 'wait'; })());
+      + 'goes straight to wait after 3x30 reveals, CS:0x66fd)',
+      (() => { for (let i = 0; i < WAIT_AFTER_SUMMARY_TICKS * 3; i++) t.step(false); return t.phase === 'wait'; })());
     for (let i = 0; i < WAIT_AFTER_COUNTDOWN_TICKS; i++) t.step(false);
     check("a pending password moves 'wait' to 'password', not 'done'",
       t.phase === 'password' && !t.done);
@@ -17223,7 +17329,7 @@ export function checkTally() {
     /* Hold FIRE continuously, including the exact tick that transitions
      * 'wait' -> 'password' — the real scenario this guards against (a
      * player already pressing FIRE when the reveal appears). */
-    for (let i = 0; i < WAIT_AFTER_SUMMARY_TICKS + WAIT_AFTER_COUNTDOWN_TICKS; i++) t2.step(true);
+    for (let i = 0; i < WAIT_AFTER_SUMMARY_TICKS * 3 + WAIT_AFTER_COUNTDOWN_TICKS; i++) t2.step(true);
     check("holding FIRE across the transition into 'password' does NOT "
       + 'finish it — CS:0x252c waits for a PRESS edge, not a held key',
       t2.phase === 'password' && !t2.done);
@@ -17360,11 +17466,12 @@ export function checkShop() {
     check('a completed purchase locks its own rank in DS:0x319\'s own '
       + 'once-per-visit sense', s2.purchasedCategories.has(0));
 
-    /* The shield bought in the shop goes through the SAME handler table as
-     * a pickup (DS:0xD8B8: CS:0x6F32 / CS:0x1822; entry 6 = CS:0x62C8), so its
-     * timer and loop sound must reach the caller (main.js takeTimedEffect). */
+    /* SS:0x5060: Shield (type 38, rank 6), Starburst (type 36, rank 4), and
+     * Freeze (type 44, rank 12) have autoUse === 0 — they MUST enter the
+     * 4-slot inventory instead of firing in-shop! */
     const got = [];
-    const s4 = new ShopScreen({ roster: [38], inventory: [INVENTORY_EMPTY, INVENTORY_EMPTY, INVENTORY_EMPTY, INVENTORY_EMPTY],
+    const shieldInv = [INVENTORY_EMPTY, INVENTORY_EMPTY, INVENTORY_EMPTY, INVENTORY_EMPTY];
+    const s4 = new ShopScreen({ roster: [38], inventory: shieldInv, selectedSlot: 0,
       state: {}, onConsumable: (effect, result) => got.push([effect, result && result.ticks]) });
     s4.step(fire); s4.step(release); s4.step(fire); s4.step(release);
     const gotLife = [];
@@ -17373,8 +17480,40 @@ export function checkShop() {
     s5.step(fire); s5.step(release); s5.step(fire); s5.step(release);
     check('buying the extra life (type 42) with 2 lives hands back 3 (CS:0x62EC), for main.js to copy into fx',
       gotLife.join() === '3', JSON.stringify(gotLife));
-    check('buying the shield (type 38) hands its 255-tick timer to onConsumable, as a pickup does',
-      got.length === 1 && got[0][0] === 'invulnerable' && got[0][1] === 0xff, JSON.stringify(got));
+    check('SS:0x5060: buying the shield (type 38) stores it in inventory (skipping selectedSlot 0), not auto-use',
+      got.length === 0 && shieldInv[0] === INVENTORY_EMPTY && shieldInv.includes(38)
+      && s4.lastPurchase?.storedInInventory === true && SHOP_AUTO_USE[6] === 0,
+      JSON.stringify({ got, shieldInv, lp: s4.lastPurchase }));
+    check('SS:0x5078: midLevelShopRoster(1,1) has 14 items and (4,2) is empty',
+      midLevelShopRoster(1, 1).length === 14 && midLevelShopRoster(4, 2).length === 0
+      && midLevelShopRoster(1, 1)[0] === 192,
+      JSON.stringify(midLevelShopRoster(1, 1)));
+    {
+      const ms = new ScoreMilestones(1);
+      const r1 = ms.check(49999);
+      const r2 = ms.check(50000);
+      const r3 = ms.check(100000, { exitPending: true });
+      const r4 = ms.check(100000, { exitPending: false });
+      check('CS:0x0CE5: ScoreMilestones grants extra life at 50k and bonus gem at 100k (suppressed while exitPending)',
+        !r1.extraLife && r2.extraLife?.threshold === 50000 && r2.extraLife?.sfx === 0x6416
+        && !r3.bonusGem && r4.bonusGem?.threshold === 100000 && r4.bonusGem?.popupId === 0x12
+        && r4.bonusGem?.sfx === 0x1e15,
+        JSON.stringify({ r1, r2, r3, r4 }));
+      const ms4 = new ScoreMilestones(4);
+      const w4 = ms4.check(500000);
+      check('CS:0x8D9D/0x0D86: world-4 milestone starts at 500k and steps +200k to 700k',
+        w4.extraLife?.threshold === 500000 && ms4.nextLife === 700000,
+        `threshold=${w4.extraLife?.threshold} next=${ms4.nextLife}`);
+    }
+    {
+      const frozenB = new EntityB({ x: 100, y: 100, hp: 5, speed: 4 });
+      frozenB.state = 5; frozenB.mode = MODE.WALK_R; frozenB.delay = 0;
+      const fx0 = frozenB.x, fy0 = frozenB.y;
+      const mOut = frozenB.tick(new Uint8Array(128 * 64), VERDICT_NONE, null, true);
+      check('CS:0xEDB8: EntityB.tick(..., frozen=true) skips movement and firing',
+        mOut === null && frozenB.x === fx0 && frozenB.y === fy0,
+        `x=${frozenB.x} y=${frozenB.y} out=${mOut}`);
+    }
 
     /* An empty CELL, not an empty roster: with no survivors at all the
      * original forces the cursor onto EXIT (CS:0x730D), so fire would leave. */
@@ -17608,32 +17747,33 @@ export function checkShop() {
       sW2Full.roster.filter((id) => id != null).length === w2Full.length);
   }
 
-  /* ── applyFamiliar's order-dependent quirk, CS:0xC2F6 vs the type-
-   * specific bump each of 40/41 runs FIRST ──────────────────────────── */
+  /* ── applyFamiliar: CS:0x61CF calls 0xC2F6; types 40/41 jump straight to
+   * loc_61D2 without calling 0xC2F6 (no +1000 energy, no extra +1 power). ── */
   {
     const h1 = new Health();
     applyFamiliar(40, h1);
-    check('buying "magic wings" (40) with NO familiar alive just summons a '
-      + 'plain one — the fresh-summon branch unconditionally resets '
-      + '[0x304] AFTER type 40\'s own `inc [0x304]` already ran',
-      h1.familiarEnergy === FAMILIAR_START_ENERGY
-      && h1.familiarWings === FAMILIAR_FRESH_WINGS
-      && h1.familiarPower === FAMILIAR_FRESH_POWER);
+    check('CS:0x61D6: magic wings (40) only increments familiarWings by 1 (does not summon or add energy/power)',
+      h1.familiarEnergy === -1 && h1.familiarWings === 1 && h1.familiarPower === 0);
 
     const h2 = new Health();
     h2.familiarEnergy = 500; h2.familiarPower = 4; h2.familiarWings = 0;
     applyFamiliar(40, h2);
-    check('buying "magic wings" (40) with a familiar ALREADY alive keeps '
-      + 'the wings bump — the already-alive branch never touches [0x304]',
-      h2.familiarWings === 1 && h2.familiarEnergy === 500 + FAMILIAR_TOPUP_ENERGY
-      && h2.familiarPower === 4 + 1);
+    check('CS:0x61D6: magic wings (40) with familiar alive leaves energy and power untouched',
+      h2.familiarWings === 1 && h2.familiarEnergy === 500 && h2.familiarPower === 4);
 
     const h3 = new Health();
     h3.familiarEnergy = 500; h3.familiarPower = 4;
     applyFamiliar(41, h3);
-    check('buying "power claws" (41) with a familiar already alive adds '
-      + 'its own +2 PLUS the shared branch\'s +1 — three total, not one',
-      h3.familiarPower === 4 + 3);
+    check('CS:0x61DF: power claws (41) adds +2 to familiarPower only (no +1000 energy or extra +1)',
+      h3.familiarPower === 6 && h3.familiarEnergy === 500);
+
+    /* CS:0x638B: over-healing with a live familiar credits familiarEnergy. */
+    const h4 = new Health();
+    h4.familiarEnergy = 500;
+    const pot = h4.potion(10);
+    check('CS:0x638B: health potion overflow credits health.familiarEnergy (500 + 320 = 820)',
+      pot.banked === 320 && h4.familiarEnergy === 820,
+      `banked=${pot.banked} fe=${h4.familiarEnergy}`);
   }
 
   /* ── UNKNOWN_shop_tradein_value — CLOSED, now WIRED. FUN_1000_6e62's

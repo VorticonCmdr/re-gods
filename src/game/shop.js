@@ -166,6 +166,37 @@ export const MONEY_STEP = 750;
 /** CS:0x71A3 / 0x71CF — played on every step of the shown money. */
 export const MONEY_TICK_SFX = 0x111;
 
+/* SS:0x5060 — 23-byte auto-use table indexed by CONSUMABLES rank (0..22).
+ * Non-zero = invoke DS:0xD8B8 handler immediately in-shop; 0 = insert into
+ * the 4-slot inventory (DS:0x017E..0x0184, skipping g_inv_sel_shown), or
+ * refund and post "Inventory Full" if no slot is free (CS:0x6F25-0x6F7A). */
+export const SHOP_AUTO_USE = Object.freeze([
+  1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 2, 1, 0, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1,
+]);
+
+/* SS:0x5078 — 8 mid-level shop rosters indexed by (world - 1) * 2 + (visit - 1),
+ * extracted verbatim from game/GAME.EXE (CS:0x724B-0x725F). */
+export const MID_LEVEL_SHOP_ROSTERS = Object.freeze([
+  // World 1 visit 1 (SS:0x5088) & visit 2 (SS:0x50A6)
+  Object.freeze([192, 0, 38, 197, 2, 35, 36, 44, 51, 52, 53, 70, 71, 72]),
+  Object.freeze([0, 38, 197, 2, 35, 36, 42, 194, 201, 44, 51, 52, 53, 70, 71, 72]),
+  // World 2 visit 1 (SS:0x50C8) & visit 2 (SS:0x50EE)
+  Object.freeze([0, 38, 197, 35, 36, 42, 201, 194, 198, 2, 3, 44, 51, 52, 53, 70, 71, 72]),
+  Object.freeze([0, 38, 197, 40, 35, 41, 36, 42, 194, 198, 37, 39, 2, 3, 44, 51, 52, 53, 70, 71, 72]),
+  // World 3 visit 1 (SS:0x511A) & visit 2 (SS:0x5148)
+  Object.freeze([0, 38, 197, 40, 202, 35, 41, 36, 199, 194, 198, 2, 37, 39, 44, 51, 52, 53, 70, 71, 72, 3]),
+  Object.freeze([194, 198, 199, 200, 202, 0, 2, 3, 35, 36, 37, 38, 39, 40, 41, 42, 44, 51, 52, 53, 70, 71, 72]),
+  // World 4 visit 1 (SS:0x5178) & visit 2 (SS:0x51A8)
+  Object.freeze([0, 38, 40, 202, 35, 41, 36, 42, 200, 194, 198, 37, 39, 3, 2, 44, 51, 52, 53, 70, 71, 72, 199]),
+  Object.freeze([]),
+]);
+
+/** Return the raw candidate list for a mid-level shop visit (1-based world & visit). */
+export function midLevelShopRoster(world, visit) {
+  const idx = (world - 1) * 2 + (visit - 1);
+  return (MID_LEVEL_SHOP_ROSTERS[idx] || []).slice();
+}
+
 export class ShopScreen {
   /**
    * @param {number[]} roster the FULL raw per-world candidate list (`SS:
@@ -364,7 +395,8 @@ export class ShopScreen {
     }
     if (isWeaponPickup(id)) return this.#buyWeapon(id, cost);
     const rank = CONSUMABLES.findIndex((c) => c.type === id);
-    if (rank >= 0) {
+    const autoUse = rank >= 0 && SHOP_AUTO_USE[rank] !== 0;
+    if (autoUse) {
       this.purchasedCategories.add(rank);
       if (this.purse) this.purse.add(-cost);         // CS:0x6ef7 — deduct on confirm
       const result = safeApplyConsumable(CONSUMABLES[rank], this.state);
@@ -372,20 +404,24 @@ export class ShopScreen {
       this.#rebuildVisible();
       return this.lastPurchase = { id, rank, cost, effect: CONSUMABLES[rank].effect, result };
     }
-    /* A weapon-type id (no CONSUMABLES rank) — DS:0x5060[category]==0 in the
-     * original. There is no established category id for a non-consumable
-     * type here, so the id itself keys the once-per-visit lock instead. */
-    this.purchasedCategories.add(id);
+    /* SS:0x5060[rank] === 0 (inventory-stored consumables: 36 starburst,
+     * 38 shield, 44 freeze, 47 giant jump, 54 teleport stone) OR synthetic
+     * non-consumable ids — CS:0x6F22 marks DS:[0x319+rank] = 1 before the
+     * inventory slot scan (CS:0x6F41-0x6F7A). */
+    this.purchasedCategories.add(rank >= 0 ? rank : id);
     const slot = this.inventory.findIndex((v, i) => v === INVENTORY_EMPTY && i !== this.selectedSlot);
     if (slot < 0) {
       this.pendingWarning = REFUSAL_TEXT;         // CS:0x6F67-0x6F74
       if (this.onRefused) this.onRefused(REFUSAL_TEXT, REFUSAL_MESSAGE_PRIORITY);
+      this.#rebuildVisible();                     // CS:0x6F7A -> loc_6F3B
       return this.lastPurchase = { id, cost, refused: true };
     }
     if (this.purse) this.purse.add(-cost);
     this.inventory[slot] = id;
     this.#rebuildVisible();
-    return this.lastPurchase = { id, slot, cost };
+    return this.lastPurchase = rank >= 0
+      ? { id, rank, slot, cost, storedInInventory: true }
+      : { id, slot, cost };
   }
 
   /* CS:0x6f7c-0x7037 — buy and equip a weapon. If its target slot

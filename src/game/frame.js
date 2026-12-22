@@ -107,7 +107,7 @@ export function stepHeroFrame({ input, arsenal, grid, player, map, cam,
                                burst = null, alloc = null, starburst = null,
                                blocks = null, debris = null, tock = 1, tock36d = tock,
                                inventory = null, levers = null,
-                               leverToggle = null, invuln = false, panel = null,
+                               leverToggle = null, leverLocked = false, invuln = false, panel = null,
                                zoneScan = null, beforePlayer = null,
                                objectPass = true, effects = null,
                                heroDead = false, familiar = null,
@@ -205,7 +205,7 @@ export function stepHeroFrame({ input, arsenal, grid, player, map, cam,
    * the 4-slot inventory (DS:0x17e). `pickup.js` documents why the scan is
    * cheap to re-run every tick unconditionally. `levers`/`leverToggle` feed
    * IDLE+FIRE's own lever scan (CS:0x1045, game/levers.js) the same way. */
-  const pickupCtx = objects ? { objects, cats, inventory, levers, leverToggle, zoneScan, panel } : null;
+  const pickupCtx = objects ? { objects, cats, inventory, levers, leverToggle, leverLocked, zoneScan, panel } : null;
   /* ⚠️ ORDER MATTERS. CS:0x0206's object-draw pass (where CS:0x1D67's own
    * `inc [0x3a2]` lives) runs BEFORE CS:0x0254's player dispatch (where
    * CS:0x10BE's `[0x3a2]:=0` arms it) in the ORIGINAL's own per-tick order —
@@ -296,7 +296,8 @@ export function stepCreatureDamage(enemies, { grid, cam, hero, health,
                                               decodeTag, difficulty = 0,
                                               arsenal = null, rng = null,
                                               debris = null, sfx = null,
-                                              systemA = null, score = null }) {
+                                              systemA = null, score = null,
+                                              invuln = 0 }) {
   /* The scans below append to the shared target list through combat.js's
    * sink (main.js installs it; the gate DS:0x343 is open while the hero
    * carries the hunter or the familiar lives). */
@@ -304,7 +305,7 @@ export function stepCreatureDamage(enemies, { grid, cam, hero, health,
   for (const e of enemies) {
     if (!e.alive || e.justAlive) continue;               // CS:0xFF48 — see entity.js
     const alt35e = !!(systemA && systemA.has(e));
-    const c = creatureTouchesHero(e, hero, health, { sfx, alt35e });
+    const c = creatureTouchesHero(e, hero, health, { sfx, alt35e, invuln });
     if (c.strengthOut < 0) {                             // CS:0xa9ec — contact won
       touched++;
       if (score) awardKill(score, e.hp);                 // CS:0xEDF7 -> 0xF02A / CS:0xE241

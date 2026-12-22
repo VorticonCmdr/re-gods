@@ -262,11 +262,13 @@ export class EnemyShots {
         s.state = FREE; continue;                          // CS:0x20C7 / 0x20F7
       }
 
-      /* CS:0x211A -> CS:0x2158. The stop state depends on the DIRECTION, and
-       * the velocity is zeroed so later ticks take the fade branch. */
+      /* CS:0x211A -> CS:0x2158-0x2184. The stop state depends on DIRECTION,
+       * velocity is zeroed, and the FIRST fade sprite draws this same tick. */
       if (planeB && this.#blocked(s, planeB)) {
         s.state = s.vx >= 0 ? STOP_STATE_RIGHT : STOP_STATE_LEFT;   // CS:0x215E/0x2165
         s.vx = 0;                                                   // CS:0x216A
+        drawn.push({ x: s.x - cam.x, y: s.y - cam.y,
+                     sprite: SPRITE_FADE_BASE + s.state, gfxExport: DRAW_EXPORT });   // CS:0x2172-0x2184
         continue;
       }
 

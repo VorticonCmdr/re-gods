@@ -437,6 +437,7 @@ function stepMotion(map, o) {
   if (o.fallDirty === -1 || o.fallDirty === BOUNCE_TERMINAL) {
     if (isGrounded(map, o.x, o.y)) {
       if (o.fallDirty === BOUNCE_TERMINAL) return 0;   // CS:0x15DA-0x15DE — stays 24, silent
+      o.y &= 0xFFFC;                                   // CS:0x15D6 — snap to 4px grid on landing
       o.fallDirty = 0;                                 // CS:0x15E0 — start the bounce
       return OBJECT_LAND_SFX;                          // CS:0x15E4-0x15E8
     }
@@ -666,13 +667,52 @@ export function crystalSprite(frame3a0) {
   return frame3a0 === 0 ? CRYSTAL_SPRITE : CRYSTAL_SPIN_BASE + frame3a0;
 }
 
-/** CS:0x1669's sprite-id dispatch: sprite 224 (the crystal) and 253 (the
- *  shop potion) animate, everything else draws its stamped id unchanged.
- *  279/280 are placed nowhere and stay out. */
+/** Sprites 279 (0x117, type 109) and 280 (0x118, type 110):
+ *  CS:0x16AC-0x16E4 read DS:0xDF9E / DS:0xDF96 indexed by DS:0x39D, drawn
+ *  8 px above the object's Y. Reachable via ACT0 (PLEV2B #92, PLEV3B #77). */
+export const GEM_117_SPRITE = 279;
+export const CHEST_118_SPRITE = 280;
+export const GEM_117_ANIM = Object.freeze([279, 397, 398, 399]);
+export const CHEST_118_ANIM = Object.freeze([280, 400, 401, 402]);
+/* CS:0x1717-0x1741: the 28-item treasure-room hoard spawned by loc_16F9. */
+export const SPECIAL_118_HOARD_ROWS = Object.freeze([
+  Object.freeze({ x0: 0xd40, y: 0x320, id: 0x15, count: 10, stepX: 0x10 }),
+  Object.freeze({ x0: 0xd48, y: 0x332, id: 0x10, count:  9, stepX: 0x10 }),
+  Object.freeze({ x0: 0xd48, y: 0x344, id: 0x12, count:  9, stepX: 0x10 }),
+]);
+/* DS:0xD90E (aligned list 2, CS:0x1756). */
+export const SPECIAL_118_BURST_LIST = Object.freeze([80, 80, 80, 80, 5, 78, 10, 11, 5, 5]);
+
+/** CS:0x1669's sprite-id dispatch: 224 (crystal), 253 (shop potion),
+ *  279 (0x117 magical gem), and 280 (0x118 treasure chest). */
 export function animatedObjectSprite(spriteId, clock) {
   if (spriteId === CRYSTAL_SPRITE) return crystalSprite(clock.frame3a0);
   if (spriteId === SHOP_POTION_SPRITE) return SHOP_POTION_ANIM[clock.frame39e];
+  if (spriteId === GEM_117_SPRITE) return GEM_117_ANIM[clock.frame39d & 3];
+  if (spriteId === CHEST_118_SPRITE) return CHEST_118_ANIM[clock.frame39d & 3];
   return spriteId;
+}
+
+/** CS:0x16BB `sub bx, 8` for sprites 0x117 / 0x118. */
+export function animatedObjectYOffset(spriteId) {
+  return (spriteId === GEM_117_SPRITE || spriteId === CHEST_118_SPRITE) ? -8 : 0;
+}
+
+/** CS:0x16F9-0x177A: one-shot World 3B secret treasure-room spawner for
+ *  sprite 0x118 (type 110). Returns true when triggered (caller sets latch). */
+export function triggerChest118Hoard(o, hero, health, triggered, dropFn, burst) {
+  if (triggered || !o || o.dead || !(o.flag6 & 1)) return false;
+  if (health.bar < 0) return false;                         // CS:0x177D
+  const ox = o.x + 8, oy = o.y + 8;                         // CS:0x1707/0x170A
+  if (hero.x > ox + 16 || hero.x + 32 < ox - 16) return false;
+  if (hero.y > oy + 16 || hero.y + 48 < oy - 16) return false;
+  for (const row of SPECIAL_118_HOARD_ROWS) {
+    for (let i = 0; i < row.count; i++) {
+      dropFn(row.id, row.x0 + i * row.stepX, row.y);
+    }
+  }
+  if (burst) burst.spawnList(SPECIAL_118_BURST_LIST, ox, oy);
+  return true;
 }
 
 /* ── CATEGORY 5, CS:0x19BA ────────────────────────────────────────────────

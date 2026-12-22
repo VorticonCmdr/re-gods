@@ -238,7 +238,7 @@ function consumeInventory(t, ctx) {
  * DS:0x21e record. */
 function act0(t, ctx) {
   const type = t.actionArg;
-  const slot = allocObject(ctx.objects);
+  const slot = ctx.alloc ? ctx.alloc() : allocObject(ctx.objects);
   if (!slot) return { verb: 0, ok: false, reason: 'object table full' };
 
   slot.x = t.x; slot.y = t.y; slot.type = type; slot.flag6 = 1;

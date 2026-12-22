@@ -299,10 +299,12 @@ export function armWeapon(w) {            // CS:0x9115 — a NEW pickup
   return { index: w.index, base: w.power, count: w.power };
 }
 
-/** CS:0x35e9 — a sublevel-'a' load re-pins the count for every weapon, while
- *  `base` comes from the newly loaded world's file. */
-export function reloadWorld(w) {
-  return { index: w.index, base: w.power, count: PINNED_08[w.index] };
+/** CS:0x366D — a sublevel-'a' load replaces `base` from the newly loaded
+ *  world's PWEAPONS while preserving the live carried `+0x08` (`count`) across
+ *  the overwrite. Falls back to `PINNED_08[w.index]` when no prior state is
+ *  supplied (boot default). */
+export function reloadWorld(w, prevSt = null) {
+  return { index: w.index, base: w.power, count: prevSt ? prevSt.count : PINNED_08[w.index] };
 }
 export function pickUpAgain(st) {         // CS:0x94e8 / CS:0x9451
   return { ...st, count: st.count + 1 };

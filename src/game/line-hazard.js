@@ -246,10 +246,10 @@ export class LineHazards {
     return free;
   }
 
-  /** CS:0xE5E4, attackBits==1: source = entity exactly, target = hero+jitter. */
+  /** CS:0xE5E4/0xE649, attackBits==1: source = entity +0x10 X, target = hero+jitter. */
   spawnJittered(entityX, entityY, heroX, heroY, n, rngNext) {
     const j = jitterTarget(rngNext);
-    return this.spawn(entityX, entityY, heroX + 8 + j.dx, heroY + 6 + j.dy, n);
+    return this.spawn(entityX + MUZZLE_X_OFFSET, entityY, heroX + 8 + j.dx, heroY + 6 + j.dy, n);
   }
 
   /** CS:0xE5E4, attackBits==2 or 3: source = entity +0x10 X, target = hero exactly. */

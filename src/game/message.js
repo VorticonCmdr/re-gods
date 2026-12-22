@@ -136,6 +136,7 @@ export const PRIORITY = Object.freeze({
   shopItem:  0x1e,   // 30  — CS:0x4811, the shop's own item composer
   bonusGem:  0x31,   // 49  — CS:0x0d94
   extraLife: 0x32,   // 50  — CS:0x0cd8
+  trigger:   0x32,   // 50  — CS:0x3a30, map trigger messages
   hint:      0x64,   // 100 — CS:0x6464, the hint tablet
   endgame:   0xff,   // CS:0xcc5c `mov dx,0x7fff`, truncated to DL
 });

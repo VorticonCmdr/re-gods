@@ -177,8 +177,9 @@ export class LeverToggle {
    * @param {{x:number,y:number}} hero  world position.
    * @returns {boolean} true if a toggle happened or a delayed one was armed.
    */
-  tick(objects, cats, levers, hero) {
+  tick(objects, cats, levers, hero, locked = false) {
     this.lastToggle = null;
+    if (locked) return false;                // CS:0x104F — DS:0x361 shop-summon lever lock
     if (this.animating()) return false;      // CS:0x1059 — one at a time
     if (this.latch) return false;            // CS:0x1045
     this.latch = true;                       // CS:0x1060 — unconditional past here
@@ -221,8 +222,7 @@ export class LeverToggle {
   step() {
     if (!this.anim) return;
     this.anim.phase += 1;
-    if (this.anim.phase === 3) {                 // CS:0x1D6B/0x1D72
-      this.anim.obj.type ^= 1;
+    if (this.anim.phase === 3) {                 // CS:0x1D6B — lever-table entry only
       this.anim.lever.type ^= 1;
     }
     if (this.anim.phase >= 5) this.anim = null;    // CS:0x1D7A/0x1D81

@@ -221,10 +221,17 @@ export const RESTORED_PLANE_B = 1;                   // CS:0x74F2
  * this project's plane-A note does for out-of-range tile-cache indices. It is
  * recorded as such rather than dressed up as a designed sprite base.
  */
+/* DS:0xE8DA -> loc_2C64 (CS:0x2C64-0x2C81) copies 6 words per world into
+ * DS:0x014E..0x0159 on every level and sublevel-B load; word 5 lands at
+ * DS:0x0158 (519 in worlds 1-3, 520 in world 4). */
 export const BREAK_FRAMES = 4;           // CS:0x754F `cmp word [si+4],3 / jng`
 export const ANIM_EVERY_OTHER_FRAME = true;   // DS:0x36c, CS:0x0172 `not`
 export const SPRITE_BASE_DS = 0x158;
-export const SPRITE_BASE_VALUE = 0;      // never written; BSS
+export const SPRITE_BASE_BY_WORLD = Object.freeze([0x207, 0x207, 0x207, 0x208]);
+export function spriteBaseForWorld(world) {
+  return SPRITE_BASE_BY_WORLD[Math.max(0, Math.min(3, (world | 0) - 1))];
+}
+export const SPRITE_BASE_VALUE = 0x207;  // Worlds 1-3; World 4 is 0x208
 
 /** The second caller of the queue. CS:0x8BCA reaches it with a plane-B
  *  pointer and then damages the hero through CS:0xac59 with a 5 x 16 box at
@@ -290,7 +297,7 @@ export class Destructibles {
     for (const q of this.queue) {
       if (q.x < 0) continue;                             // CS:0x7514
       if (q.hp < 0) continue;                            // CS:0x752C — not yet
-      drawn.push({ x: q.x, y: q.y, sprite: q.hp + SPRITE_BASE_VALUE });
+      drawn.push({ x: q.x, y: q.y, sprite: q.hp + spriteBaseForWorld(this.world) });
       if (!this.animGate) continue;                      // CS:0x7545
       q.hp += 1;                                         // CS:0x754C
       if (q.hp <= BREAK_FRAMES - 1) continue;            // CS:0x754F `jng`

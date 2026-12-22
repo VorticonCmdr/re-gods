@@ -213,7 +213,7 @@ export class RockSettlePool {
   spawn(worldX, worldY) {
     const free = this.slots.findIndex((s) => s === null);
     if (free < 0) { this.refused++; return false; }
-    this.slots[free] = { x: worldX, y: worldY, type: 0, lifetime: 0x37 };   // CS:0xB1AD/B1B2
+    this.slots[free] = { x: worldX, y: worldY, type: 1, lifetime: 0x37 };   // CS:0xB1AD/B1B2
     return true;
   }
 
@@ -247,10 +247,9 @@ export class RockSettlePool {
       if (!s) continue;
       const nextY = s.y + 2;                                        // CS:0xB1E5, written first
       s.y = settleGroundSolid(s.x, nextY, planeB) ? s.y : nextY;      // CS:0xB1EE-B1F6: revert if solid
+      const sprite = ACC_SPRITES[s.type];                             // CS:0xB203 — captured BEFORE advance
       if (tock !== 0) s.type = (s.type + 1) & 3;                      // CS:0xB20C-B210
-      s.lifetime -= 1;
-      if (s.lifetime < 0) { this.slots[i] = null; continue; }
-      drawn.push({ x: s.x - cam.x, y: s.y - cam.y, sprite: ACC_SPRITES[s.type], gfxExport: 2 });
+      drawn.push({ x: s.x - cam.x, y: s.y - cam.y, sprite, gfxExport: 2 });
 
       if (hero && health) {
         const r = db4eHit(s.x, s.y + 6, hero, health, opts);          // CS:0xB228-B236
@@ -259,6 +258,8 @@ export class RockSettlePool {
           if (debris) debris.spawn(s.x - 8, s.y, 0, 0);                // CS:0xDBB2/DBB5, stationary
         }
       }
+      s.lifetime -= 1;                                                // CS:0xB247 — after draw
+      if (s.lifetime < 0) this.slots[i] = null;                       // CS:0xB24E/B250
     }
   }
 }

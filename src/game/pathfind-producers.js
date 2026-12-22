@@ -137,8 +137,8 @@ function walkRay(st, ax, bx, right) {
   let cx = st.firstMove;                            // fd8b
   if (dx === 0) cx = right ? 1 : 0;                 // fd93 `mov cx,1` / fe72 `sub cx,cx`
 
-  /* Stage 2 at the root jumps past its own first store (difference 2). */
-  let store = !(!right && dx === 0);                // fe6e/fe70/fe74
+  /* Stage 2 jumps past its own first store (CS:0xFE6E/0xFE70/0xFE74). */
+  let store = right;                                // fe6e/fe70/fe74
 
   for (;;) {
     if (store) {
@@ -368,8 +368,10 @@ function evalLanding(st, ax, bx) {
     }
     if (cost >= c) return;                          // fc6c `jnl`
   }
-  /* Never re-target the entity's own cell. CS:0xfc71..0xfc7c. */
-  if (ax === st.entX && bx === st.entY) return;
+  /* Never re-target the root entity's own cell. CS:0xfc71..0xfc7c. */
+  const rx = st.rootX !== undefined ? st.rootX : st.entX;
+  const ry = st.rootY !== undefined ? st.rootY : st.entY;
+  if (ax === rx && bx === ry) return;
   gw(st, si, cost);                                 // fc7e
   const firstMove = st.rec.cost === 0 ? st.moveCode : st.rec.firstMove;  // fc86..fc8f
   st.open.push({ x: ax, y: bx, cost, firstMove });  // fc93
@@ -530,6 +532,7 @@ export function seedGoals(st, heroX, heroY, rnd) {
        * (CS:0xf838 `jng 0xf810`), so this takes the FIRST on-screen waypoint,
        * not the nearest and not all of them. */
       if (sx <= -64 || sx >= 0x160 || sy <= -64 || sy >= 0xe0) continue;
+      stealGate.active = false;                     // CS:0xF84A `[3CDh] = 1`
       paintColumn(st, x, y);                        // f850 -> 0xf868
       return idx;
     }
@@ -562,7 +565,11 @@ function seedFallback(st, heroX, heroY, b8, chosen) {
 
 /** The three non-recursive painters, shared by the seed and its fallback. */
 function seedApply(st, heroX, heroY, idx) {
-  if (idx === 0) { paintColumn(st, heroX, heroY); return idx; }
+  if (idx === 0) {
+    stealGate.active = false;                       // CS:0xF863 `[3CDh] = 0`
+    paintColumn(st, heroX, heroY);
+    return idx;
+  }
   if (idx === 1) {
     for (const dy of [-64, 64])
       for (let i = 0; i < 8; i++) paintExport39(st, heroX - 64 + i * 16, heroY + dy);
@@ -576,6 +583,7 @@ function seedApply(st, heroX, heroY, idx) {
       const x = tileX << 5, y = (tileY + 1) << 4;
       const sx = x - st.camX, sy = y - st.camY;
       if (sx <= -64 || sx >= 0x160 || sy <= -64 || sy >= 0xe0) continue;
+      stealGate.active = false;                     // CS:0xF84A `[3CDh] = 1`
       paintColumn(st, x, y);
       return idx;
     }
@@ -618,6 +626,8 @@ export function runSearch(entity, ctx) {
   st.seedGrid = Int8Array.from(st.grid);            // ?debug: SS:0x1c70 as F5C3 sees it
   st.nodeCost = 0;                                  // f5c6 — this is the ROOT
   st.firstMove = 0;
+  st.rootX = entity.x;                              // CS:0xfc71..0xfc7c — root entity coords
+  st.rootY = entity.y;
 
   const verdict = search(entity, ctx.camX, ctx.camY, { state: st, expand });
   return { verdict, seed, state: st };

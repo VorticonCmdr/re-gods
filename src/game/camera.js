@@ -90,8 +90,13 @@ export const CAM_INIT_OFFSET_Y = 0x48;   // 72
 
 /** CS:0x2189-0x21C1 (FUN_1000_2189): camera origin for a fresh spawn/arrival
  * point, clamped to the same world-edge bounds the per-tick pan uses. */
-export function cameraForSpawn(x, y) {
-  return new Camera(x - CAM_INIT_OFFSET_X, y - CAM_INIT_OFFSET_Y);
+export function cameraForSpawn(x, y, lev3aLatch = false) {
+  const c = new Camera(x - CAM_INIT_OFFSET_X, y - CAM_INIT_OFFSET_Y);
+  if (lev3aLatch) {
+    c.y -= 0x20;                                       // CS:0x21B5-0x21C1 — preserve DS:0x03D5 nudge
+    c.lev3aLatch = true;
+  }
+  return c;
 }
 
 /** Arithmetic right shift by 1 — the original uses SAR, not a divide. */

@@ -99,6 +99,7 @@ export class GroupRuntimesA {
 
   pre(k) { return this.bytes[k * STRIDE + 0x11]; }
   count(k) { return s8(this.bytes[k * STRIDE + 0x12]); }
+  living(k) { return this.bytes[k * STRIDE + 0x13]; }   // CS:0xDFB6
   mask(k) { return this.#w(k, 0x14); }
   tenure(k) { return s16(this.#w(k, 0x16)); }
   cursor(k) { return s16(this.#w(k, 0xe0)); }
@@ -116,6 +117,7 @@ export class GroupRuntimesA {
     }
     this.#put(k, 0x11, pre, 1);
     this.#put(k, 0x12, 0, 1);                          // CS:0xDF21
+    this.#put(k, 0x13, desc.count & 0xff, 1);          // CS:0xDFB6 initial living count
     this.#put(k, 0x14, 0);                             // CS:0xDF25
     this.#put(k, 0xe2, 0, 1);                          // CS:0xDF2A
     return pre;
@@ -145,6 +147,8 @@ export class GroupRuntimesA {
 
   /** CS:0xEB37. `members` in slot order; alive = state > 0. */
   elect(k, members, desc, draw) {
+    /* CS:0xDFAC-0xDFB6: store living count at +0x13 before election/strategy 0. */
+    this.#put(k, 0x13, members.filter((e) => e.state !== 0 && e.state !== -1).length & 0xff, 1);
     if (this.count(k) !== 0) {                         // CS:0xEB3D
       this.#put(k, 0xe2, (this.rotation(k) + 1) & 0x7f, 1);
       return null;

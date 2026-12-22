@@ -163,19 +163,15 @@ export const WAKE_DECOR_TILE = 0x0d;
 export const WAKE_STATE = 32;
 
 /**
- * CS:0x7DD6-0x7DEC — the wake seed, keyed by which tile actually matched.
- * Tile 0x23 seeds a plain upward drift with no positional nudge; tile 0x24
- * (or, per the decode's own "or anything else" fallback, ANY other value —
- * this can only ever be 0x23/0x24 in practice, since the populator's own
- * match set is exactly those two, but the fallback is kept verbatim rather
- * than narrowed to an assertion) seeds a downward drift with a genuine,
- * deliberate 1px X nudge.
+ * CS:0x7DE5-0x7E55 — wake seed keyed by matched tile:
+ *   0x23: { x: worldX,     y: worldY, state: 32, phase: 0, stepX: -4, stepY: 0 }
+ *   0x24: { x: worldX + 1, y: worldY, state: 32, phase: 2, stepX:  4, stepY: 0 }
  */
 export function seedForWake(matchedTile, worldX, worldY) {
   if (matchedTile === TILE_A) {
-    return { x: worldX, y: worldY, state: WAKE_STATE, stepX: 0, stepY: -4, phase: 0 };
+    return { x: worldX, y: worldY, state: WAKE_STATE, stepX: -4, stepY: 0, phase: 0 };
   }
-  return { x: worldX + 1, y: worldY, state: WAKE_STATE, stepX: 2, stepY: 4, phase: 2 };
+  return { x: worldX + 1, y: worldY, state: WAKE_STATE, stepX: 4, stepY: 0, phase: 2 };
 }
 
 /* ── THE LIVE STATUE, CS:0x7B68 (movement) / CS:0x7C4B (animation) /

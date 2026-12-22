@@ -159,6 +159,57 @@ export const INVULN_TICKS_SPAWN =
   INVULN_TICKS_POTION - INVULN_SPAWN_DEDUCTION;   // 85
 export const AURA_PHASES = Object.freeze([0x00, 0x10, 0x20, 0x30]);  // CS:0xA91B
 
+/* DS:0xAC50 — 32 signed (dx, dy) orbit pairs derived from game/SINCOS.DAT by
+ * CS:0x9196-0x91FF (sin / 0x556 + 9, cos / 0x400 + 0x11, after copying the
+ * first 0x80 words of SINCOS.DAT to offset +0x400). */
+export const AURA_ORBIT = Object.freeze([
+  [9, 48], [13, 48], [18, 46], [22, 43], [25, 39], [28, 34], [31, 29], [32, 23],
+  [32, 17], [32, 11], [31, 5], [28, 0], [25, -5], [22, -9], [18, -12], [13, -14],
+  [9, -14], [5, -14], [0, -12], [-4, -9], [-7, -5], [-10, 0], [-13, 5], [-14, 11],
+  [-14, 17], [-14, 23], [-13, 29], [-10, 34], [-7, 39], [-4, 43], [0, 46], [5, 48],
+]);
+export const AURA_SPRITE_BASE = 0x57;  // CS:0xA96B — sprites 87..90
+
+/** CS:0xA90B-0xA9A1 — the 4 orbiting invulnerability star orbs that stamp
+ *  tag 0xFE (10,000 dmg in normal mode) into the DamageGrid each tick. */
+export class InvulnAura {
+  constructor() {
+    this.phases = AURA_PHASES.slice();
+    this.anim = 0;       // DS:0x1E0
+    this.active = false;
+  }
+
+  start() {
+    this.phases = AURA_PHASES.slice();
+    this.anim = 0;
+    this.active = true;
+  }
+
+  reset() {
+    this.phases = AURA_PHASES.slice();
+    this.anim = 0;
+    this.active = false;
+  }
+
+  /** CS:0xA931-0xA99A — stamp 0xFE and emit the 4 orb sprites for this tick. */
+  step(hero, cam, grid, tock) {
+    if (!this.active) return [];
+    const drawn = [];
+    for (let k = 0; k < 4; k++) {
+      const [ox, oy] = AURA_ORBIT[this.phases[k] >> 1];
+      const sx = hero.x + ox - cam.x;
+      const sy = hero.y + oy - cam.y;
+      if (grid) grid.stampAura(sx, sy);
+      const cx = 4 - k;
+      const sprite = AURA_SPRITE_BASE + (((cx - 1) * 2 + this.anim) & 3);
+      drawn.push({ x: sx, y: sy, sprite });
+      this.phases[k] = (this.phases[k] + 2) & 0x3f;
+    }
+    if (!tock) this.anim = (this.anim + 1) & 3;  // CS:0xA98B
+    return drawn;
+  }
+}
+
 /* ── Freeze, CS:0x620D ────────────────────────────────────────────────────
  *     620D  mov word [0x2fa],0xaa
  * decremented once per frame at CS:0x0186 and floored at CS:0x018C. DS:0x2fa
@@ -365,17 +416,17 @@ export const FAMILIAR_CLEAR_SITES = Object.freeze([0x047d, 0x8ddf]);
  * only adds +1 (not the type-specific amount) to [0x210].
  */
 export function applyFamiliar(type, health) {
-  if (type === 40) health.familiarWings += 1;                // CS:0x61D6 `inc [0x304]`
-  if (type === 41) health.familiarPower += 2;                 // CS:0x61DF `[0x210] += 2`
-  if (health.familiarEnergy >= 0) {                           // CS:0xC2F6 `jns` — already alive
+  if (type === 40) {
+    health.familiarWings += 1;                                // CS:0x61D6 -> jmp loc_61D2 (no 0xC2F6)
+  } else if (type === 41) {
+    health.familiarPower += 2;                                // CS:0x61DF -> jmp loc_61D2 (no 0xC2F6)
+  } else if (health.familiarEnergy >= 0) {                    // CS:0x61CF -> CS:0xC2F6 `jns`
     health.familiarEnergy += FAMILIAR_TOPUP_ENERGY;           // CS:0xC2FD
-    health.familiarPower += 1;                                 // CS:0xC303 `inc [0x210]`
-  } else {                                                     // CS:0xC308 — fresh summon
+    health.familiarPower += 1;                                // CS:0xC303 `inc [0x210]`
+  } else {                                                    // CS:0xC308 — fresh summon
     health.familiarEnergy = FAMILIAR_START_ENERGY;
     health.familiarPower = FAMILIAR_FRESH_POWER;
     health.familiarWings = FAMILIAR_FRESH_WINGS;
-    /* The rest of CS:0xC308 (position heroY - 0xA0, sprite 0x185) and the
-     * gate DS:0x343 are game/familiar.js's, on its next tick. */
   }
   return { energy: health.familiarEnergy, power: health.familiarPower,
            wings: health.familiarWings };

@@ -395,6 +395,28 @@ function climbableHereCol(map, x, y) {
       || cellAt(map, si + MAP_COLS + col) === CELL_CLIMBABLE) return col;
   return null;
 }
+/* CS:0x4A15-0x4A6A (idle UP): when sub >= 0x10, requires BOTH [si+1] and
+ * [si+81h] to be climbable; when sub < 0x10, accepts [si] OR [si+80h]. */
+function climbableIdleUpCol(map, x, y) {
+  const si = mapCursor(x, y);
+  if ((x & 0x1f) >= 0x10) {
+    return (cellAt(map, si + 1) === CELL_CLIMBABLE
+            && cellAt(map, si + MAP_COLS + 1) === CELL_CLIMBABLE) ? 1 : null;
+  }
+  return (cellAt(map, si) === CELL_CLIMBABLE
+          || cellAt(map, si + MAP_COLS) === CELL_CLIMBABLE) ? 0 : null;
+}
+/* CS:0x5A21-0x5A63 (walk-L UP) / CS:0x5C65-0x5CA7 (walk-R UP): overlapping
+ * straddle window [0x0C, 0x14], row 0 ONLY. */
+function climbableWalkUpCol(map, x, y) {
+  const si = mapCursor(x, y);
+  const sub = x & 0x1f;
+  if (sub <= 0x14) {
+    if (cellAt(map, si) === CELL_CLIMBABLE) return 0;
+    if (sub < 0x0c) return null;
+  }
+  return cellAt(map, si + 1) === CELL_CLIMBABLE ? 1 : null;
+}
 function climbableHere(map, x, y) {
   return climbableHereCol(map, x, y) !== null;
 }
@@ -611,7 +633,7 @@ export class Player {
     this.y = y | 0;
     this.state = ST.GROUND;
     this.fallV = 0; this.airSteps = 0; this.jumpCursor = 0;
-    this.doubleJump = false; this.fromLadder = false;
+    this.fromLadder = false;
     this.fireState = -1; this.pendingAlloc = null; this.emitted = null;
     this.ladderFacing = 0; this.flag356 = false;
     this.stateIndex = S.ARRIVAL;         // CS:0x1022
@@ -1034,11 +1056,41 @@ export class Player {
      * LEFT -> state 27, each ending the tick. So leaving idle costs two
      * ticks before the first step (idle -> 28 -> 1 -> step). [PROVEN] live:
      * PJOYL1 cursors 279-281 (st28 at 404, st1 at 404, then 408). */
-    if (this.stateIndex === S.IDLE && (input.right || input.left)) {
-      this.stateIndex = input.right ? S.IDLE_TO_R : S.IDLE_TO_L;
-      this.facing = input.right ? +1 : -1;
-      this.phase = 0;
-      return;
+    if (this.stateIndex === S.IDLE) {
+      this.phase = 0;                                         // CS:0x49CA `sub cl, cl`
+      if (input.right || input.left) {
+        this.stateIndex = input.right ? S.IDLE_TO_R : S.IDLE_TO_L;
+        this.facing = input.right ? +1 : -1;
+        return;
+      }
+      if (input.fire) {                                       // CS:0x49EA -> obj_lever_interact -> epilogue
+        if (pickup && pickup.leverToggle) {
+          pickup.leverToggle.tick(pickup.objects, pickup.cats, pickup.levers,
+                                  { x: this.x, y: this.y }, !!pickup.leverLocked);
+          this.leverToggled = pickup.leverToggle.lastToggle;
+        }
+        return;
+      }
+      if (input.up) {                                         // CS:0x49FE-0x4A6A
+        if (pickup && pickup.zoneScan) {
+          const hit = pickup.zoneScan(this.x, this.y);
+          if (hit) { this.zoneHit = hit; return; }
+        }
+        const climbCol = climbableIdleUpCol(map, this.x, this.y);
+        if (climbCol !== null) {
+          this.x = ladderSnapX(this.x, climbCol);
+          this.state = ST.CLIMB;
+          this.stateIndex = S.CLIMB;
+          this.phase = 0;
+          this.climbForce = true;
+          this.ladderPingPong = false;
+          this.dismountHold = 0;
+          this.fromLadder = true;
+          this.ladderFacing = 0;
+          return;
+        }
+        return;                                               // CS:0x4A6A `jmp player_sm_epilogue`
+      }
     }
     /* CS:0x593B (state 0) / CS:0x5B83 (state 1): the walk handlers test the
      * ground under the hero FIRST, at the position he is already at —
@@ -1098,11 +1150,6 @@ export class Player {
       this.facing = input.right ? +1 : -1;
     } else if (this.stateIndex === S.WALK_L || this.stateIndex === S.WALK_R) {
       this.facing = this.stateIndex === S.WALK_L ? -1 : +1;
-    } else if (this.stateIndex === S.IDLE && input.fire &&
-               pickup && pickup.leverToggle) {
-      pickup.leverToggle.tick(pickup.objects, pickup.cats, pickup.levers,
-                               { x: this.x, y: this.y });
-      this.leverToggled = pickup.leverToggle.lastToggle;
     }
     /* ⚠️ JUMP vs CLIMB priority, re-read from CS:0x5a05-0x5a21 (walk-left),
      * CS:0x5c49-0x5c65 (walk-right) and CS:0x49fe-0x4a6a (idle) — and it used
@@ -1173,6 +1220,7 @@ export class Player {
         this.ladderPingPong = false;
         this.dismountHold = 0;
         this.fromLadder = false;
+        this.ladderFacing = 0;                     // CS:0x59B5 / CS:0x5BFD
         return;
       }
       /* CS:0x59e5-0x59f1 (walk-left) / CS:0x5c29-0x5c35 (walk-right) —
@@ -1225,7 +1273,9 @@ export class Player {
         const hit = pickup.zoneScan(this.x, this.y);
         if (hit) { this.zoneHit = hit; return; }
       }
-      const climbCol = climbableHereCol(map, this.x, this.y);
+      const climbCol = this.stateIndex === S.IDLE
+        ? climbableIdleUpCol(map, this.x, this.y)
+        : climbableWalkUpCol(map, this.x, this.y);
       if (climbCol !== null) {
         this.x = ladderSnapX(this.x, climbCol);
         this.state = ST.CLIMB;
@@ -1237,6 +1287,7 @@ export class Player {
         this.ladderPingPong = false;
         this.dismountHold = 0;
         this.fromLadder = true;
+        this.ladderFacing = 0;                     // CS:0x4A56 / 0x5A46 / 0x5C8A
         return;
       }
       /* not climbable: UP goes unconsumed, exactly as the original leaves
@@ -1646,12 +1697,12 @@ export class Player {
     this._gravity(this.tock36d);             // CS:0x4CD1 `call 0x48b0`
     this.y += this.fallV;                    // CS:0x4CD7
     this.fallDamage = (this.fallDamage || 0) + 1;      // DS:0x176
-    this._airSteer(map, input);                        // CS:0x4CE5 `call 0x48d4`
     /* State 10 (CS:0x4C5D, off a ladder's foot) runs the same physics but
      * keeps its own index and phase (no `xor cl,cl`), has no fire test, and
      * lands by the ladder facing DS:0x378 (CS:0x4C9B-0x4CA7: >= 0 -> 0x10,
-     * negative -> 0x11). [PROVEN] against PJOYL3 972-976. */
+     * negative -> 0x11). Capture BEFORE _airSteer, which rewrites stateIndex. */
     const ladderFall = this.stateIndex === S.FALL_LADDER;
+    this._airSteer(map, input);                        // CS:0x4CE5 `call 0x48d4`
     if (!ladderFall) {
       this.stateIndex = this.facing < 0 ? S.FALL_L : S.FALL_R;
       this.phase = 0;
@@ -1704,6 +1755,20 @@ export class Player {
     const forced = !!this.climbForce;
     this.climbForce = false;
 
+    /* CS:0x54F6/0x5567 (state 13) and CS:0x5748/0x57C1 (state 14): dir+FIRE
+     * takes PRIORITY over jump-off (UP+dir) and sideways dismount (DOWN+dir). */
+    if (!forced && input.fire && (input.left || input.right)) {
+      this.ladderFacing = input.right ? 1 : -1;
+      const id = this.ladderFacing > 0 ? 24 : 25;
+      const before = this.phase;
+      if (this._tryFire(id, input, fire, { ladderFacing: this.ladderFacing })) {
+        this.savedLadderY = this.y;
+        this.savedLadderPhase = before;
+        if ((before & 1) === 0) this.y -= 4;
+        return;
+      }
+    }
+
     /* Jump OFF the ladder — CS:0x550c/0x557c (state 13, descending) and
      * CS:0x575e/0x57d6 (state 14, ascending): UP + a direction is the SAME
      * jump-off regardless of which climb state you're in, and it seeds the
@@ -1721,16 +1786,7 @@ export class Player {
     }
 
     /* Dismount SIDEWAYS onto solid ground — CS:0x5761-0x57b7 / 0x57cf-0x5826
-     * (state 14) and CS:0x54ef-0x555d / 0x5560-0x55cc (state 13), identical
-     * shape on both: DOWN + a direction, held for THREE gated ticks (the
-     * counter is DS:0x353 for right, DS:0x348 for left — one shared counter
-     * here, so switching dismount direction mid-hold doesn't restart it the
-     * way two separate counters would; a narrow, disclosed simplification),
-     * gated on the SAME three-cell wall probe the walk handlers use plus a
-     * secondary alignment guard. This is the ONLY way the original gets off
-     * a ladder onto a platform short of jumping — there is no auto-land at
-     * the top, which is the bug this was all chasing: the port used to
-     * invent a landing (or a fall) the original doesn't have. */
+     * (state 14) and CS:0x54ef-0x555d / 0x5560-0x55cc (state 13). */
     if (!forced && input.down && (input.left || input.right)) {
       const dir = input.right ? +1 : -1;
       this.dismountHold = (this.dismountHold || 0) + 1;
@@ -1751,28 +1807,9 @@ export class Player {
     }
     if (!forced) this.dismountHold = 0;
 
-    /* DS:0x378 — the ladder facing, and it is set by THIS handler, one branch
-     * above the entry it gates:
-     *     54EF  test byte [0x382],0x8   (RIGHT)
-     *     54F6  test byte [0x382],0x80  (FIRE)  -> 54FD mov byte [0x378],1
-     *     5560  test byte [0x382],0x4   (LEFT)
-     *     5567  test byte [0x382],0x80  (FIRE)  -> 556E mov byte [0x378],0xff
-     * and the entry then reads it: CS:0x55D6 `cmp byte [0x378],0 / jz` skips
-     * when zero, `js` takes the LEFT variant when negative. So the ladder pair
-     * needs a DIRECTION as well as the fire bit — pressing fire alone on a
-     * ladder does nothing, which is why passing a hard-coded 0 here would make
-     * states 24/25 look ported while being unreachable. */
-    /* The facing PERSISTS: with FIRE alone neither direction branch runs and
-     * CS:0x55CF reaches the entry with the DS:0x378 an earlier tick left, so
-     * holding FIRE keeps re-firing once a direction has been given (only the
-     * mount, CS:0x59B5, clears it). [PROVEN] against PJOYL3 861/862: FIRE
-     * held with no direction re-enters state 25; the port used to demand a
-     * direction on every shot. */
-    if (!forced && input.fire && (input.left || input.right)) this.ladderFacing = input.right ? 1 : -1;
+    /* FIRE alone (persisted DS:0x378 ladder facing). */
     if (!forced && input.fire && this.ladderFacing !== 0) {
       const id = this.ladderFacing > 0 ? 24 : 25;
-      /* CS:0x55E7 — the entry saves Y and the phase, and nudges Y up 4 when
-       * that phase is EVEN (CS:0x55F1 `test cl,1 / jnz`). */
       const before = this.phase;
       if (this._tryFire(id, input, fire, { ladderFacing: this.ladderFacing })) {
         this.savedLadderY = this.y;
@@ -1853,6 +1890,7 @@ export class Player {
         this.state = ST.GROUND;
         this.stateIndex = S.IDLE;
         this.phase = 0;
+        this.fromLadder = false;
         return;
       }
       this.y = newY;                              // the step stands either way
@@ -1861,6 +1899,7 @@ export class Player {
          * off the bottom, into state 10 (not 11/12), phase cleared. */
         this._enterFall();
         this.stateIndex = S.FALL_LADDER;
+        this.fromLadder = false;
         return;
       }
     }

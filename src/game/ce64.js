@@ -355,25 +355,16 @@ export class Ce64Creatures {
 
   #contactAndDraw(s, cam, hero, health, grid, decodeTag, drawn, opts) {
     const box = BOX_CREATURE;
-    const r = attackHero({ x: s.x, y: s.y, w: box.w, h: box.h, strength: s.hp },
+    /* CS:0x7FBD-0x7FE4: hitbox shifted (-8, -8) before CS:0xA9E4, restored before draw. */
+    const hx = s.x - 8, hy = s.y - 8;
+    const r = attackHero({ x: hx, y: hy, w: box.w, h: box.h, strength: s.hp },
                           hero, health, { reportGate: 1, invuln: opts.invuln, sfx: opts.sfx });
     s.hp = r.strengthOut;
-    /* ⚠️ STRUCTURALLY DEAD VIA THIS CALL ALONE, and deliberately kept anyway.
-     * With reportGate:1, attackHero's strengthOut === the strength it was
-     * given, hit or miss (combat.js: `const reported = !opts.reportGate`).
-     * It can only read negative here if s.hp was ALREADY negative entering
-     * this method — which cannot happen, since step()'s own top-of-loop
-     * dispatch already diverted any negative-hp slot to #deathDraw before
-     * #contactAndDraw is ever reached. This is the literal shape of the
-     * original's bracketed call (contact, THEN scan-if-miss) — "it can't
-     * fire from here" is a fact about the surrounding control flow, not a
-     * license to drop the branch the bytes actually have. Left untested for
-     * the same reason. */
     if (s.hp < 0) {
       if (opts.score) opts.score.add(SCORE_CREATURE_KILL);
       s.wanderState = 0;
     } else if (decodeTag) {
-      const proxy = { x: s.x, y: s.y, state: s.hp };
+      const proxy = { x: hx, y: hy, state: s.hp };
       creatureScansGrid(proxy, grid, cam, (tag) => decodeTag(tag, 1),
                          opts.difficulty || 0, box, opts.targets || null,
                          { rng: () => this.rng.next(), debris: opts.debris, sfx: opts.sfx });
@@ -429,7 +420,8 @@ export const SPIT_BOX = Object.freeze({ w: 0x18, h: 0x18 });   // 24x24
  *  ATTACK_WINDOW above: exclusive at the upper edge on both axes, inclusive
  *  at the lower. Two cull rectangles on the same creature family, neither
  *  matching the other — reproduce both verbatim, don't unify them. */
-export const SPIT_CULL = Object.freeze({ xMin: -32, xMax: 320, yMin: -32, yMax: 224 });
+/* CS:0x81F3-0x8202: exclusive upper edge 0x160 (352) x 0xE0 (224), inclusive -32. */
+export const SPIT_CULL = Object.freeze({ xMin: -32, xMax: 352, yMin: -32, yMax: 224 });
 
 /** Death sequence: sprite = 91 + deathFrame, deathFrame 0..17 (18 sprites,
  *  91..108 inclusive), freed on the SAME tick that draws 108. The tick the
@@ -438,7 +430,7 @@ export const SPIT_CULL = Object.freeze({ xMin: -32, xMax: 320, yMin: -32, yMax: 
  *  the total lifetime from "just died" to freed is 19 ticks (1 silent +
  *  18 drawing), even though only 18 sprites are ever shown. */
 export const SPIT_DEATH_SPRITE_BASE = 91;
-export const SPIT_DEATH_FRAMES = 18;       // sprites 91..108 inclusive
+export const SPIT_DEATH_FRAMES = 17;       // CS:0x82EF-0x8303: sprites 91..107 inclusive (stops at frame -18 / 0xEE)
 
 export class Ce64Spits {
   /** @param {{next:()=>number}} rng */
@@ -509,15 +501,12 @@ export class Ce64Spits {
   }
 
   /**
-   * ⚠️ NOT CUMULATIVE. `y` is recomputed EVERY tick from the spit's own
-   * fixed origin plus the CURRENT vy, which itself ramps -10..-1 toward 0 —
-   * it is not `y += vy`. A port that accumulates instead of recomputing from
-   * origin drifts to originY-55 after 10 ticks instead of the correct
-   * originY-1, because -10-9-8-...-1 sums to -55 while the spec's own walk
-   * (recompute from origin each tick) never goes below originY-10.
+   * CS:0x8234-0x8259 — cumulative windup: `add bx, [si+6] / inc [si+6] /
+   * inc byte [si+9] / mov [si+2], bx`. Over 10 ticks (vy = -10..-1), `y` rises
+   * cumulatively by -55 px (from creatureY - 10 to creatureY - 65).
    */
   #windup(p, cam, drawn) {
-    p.y = p.originY + p.vy;             // NOT `p.y += p.vy` — see above
+    p.y += p.vy;                        // CS:0x8239/0x8257 — cumulative
     p.vy += 1;
     p.state += 1;
     if (p.state === 0) {                // the windup just finished — ARM
@@ -530,11 +519,12 @@ export class Ce64Spits {
   }
 
   #deathSequence(p, cam, drawn) {
+    p.x += p.vx; p.y += p.vy;           // CS:0x82C0-0x82C8 — drift continues during death
     const deathFrame = -p.frame - 1;    // frame -1 -> 0, -2 -> 1, ...
     drawn.push({ x: p.x - cam.x, y: p.y - cam.y,
                  sprite: SPIT_DEATH_SPRITE_BASE + deathFrame });
     p.frame -= 1;
-    return deathFrame < SPIT_DEATH_FRAMES - 1;   // free on drawing sprite 108
+    return deathFrame < SPIT_DEATH_FRAMES - 1;   // CS:0x82F2 — free after drawing sprite 107
   }
 
   #alive(p, cam, hero, freezeTimer, health, grid, decodeTag, drawn, opts) {
@@ -559,43 +549,48 @@ export class Ce64Spits {
       p.state = proxy.state;
     }
 
+    const sx = p.x - cam.x, sy = p.y - cam.y;
+    const offscreen = sx < SPIT_CULL.xMin || sx >= SPIT_CULL.xMax
+                    || sy < SPIT_CULL.yMin || sy >= SPIT_CULL.yMax;
+
     if (p.state < 0) {
-      /* The death TRANSITION tick: award, nudge, and arm the death sequence
-       * for the NEXT tick. Nothing is drawn on this tick — neither the
-       * alive sprite computed above nor a death frame. */
+      /* CS:0x81E8-0x8210: contact/scan set state=1, frame=-1, then execution
+       * returns to the alive blit (so the kill tick still draws the alive sprite). */
       if (opts.score) opts.score.add(SCORE_SPIT_KILL);
       p.x -= 4; p.y -= 4;
       p.state = 1;      // not freed yet — reused purely as a "just died" flag
       p.frame = -1;     // the NEXT tick's dispatch reads this sign
+      if (!offscreen) drawn.push({ x: sx, y: sy, sprite });
       return true;
     }
 
-    const sx = p.x - cam.x, sy = p.y - cam.y;
-    const offscreen = sx < SPIT_CULL.xMin || sx >= SPIT_CULL.xMax
-                    || sy < SPIT_CULL.yMin || sy >= SPIT_CULL.yMax;
-    if (!offscreen) drawn.push({ x: sx, y: sy, sprite });
-    return true;        // culled or not, the record stays alive and resumes
+    if (offscreen) return false;        // CS:0x8229 -> [si+9] = 0 (frees slot)
+    drawn.push({ x: sx, y: sy, sprite });
+    return true;
   }
 
   /** The steering burst: re-seed when spent, otherwise move and count down. */
   #steer(p, hero) {
-    if (p.steps === 0) {
-      let vx = (this.rng.next() & 7) + 2;
-      if (p.x + 4 >= hero.x) vx = -vx;                 // steer toward the hero, X
-      let vy = (this.rng.next() & 7) + 2;
-      if (p.y + 12 >= hero.y) vy = -vy;                // steer toward the hero, Y
+    const reseed = () => {
+      let vy = (this.rng.next() & 7) + 2;               // CS:0x814C — 1st draw is vy (bx)
+      let vx = (this.rng.next() & 7) + 2;               // CS:0x8151 — 2nd draw is vx (ax)
+      if (p.x + 4 >= hero.x) vx = -vx;                  // CS:0x816C — steer toward hero, X
+      if (p.y + 12 >= hero.y) vy = -vy;                 // CS:0x8174 — steer toward hero, Y
       p.vx = vx; p.vy = vy;
-      p.steps = (this.rng.next() & 7) + 3;             // 3..10
+      p.steps = (this.rng.next() & 7) + 3;              // CS:0x8182 — 3..10
+    };
+    if (p.steps === 0) {
+      reseed();
       return;
     }
     p.x += p.vx; p.y += p.vy; p.steps -= 1;
-    if (p.steps === 0 && !(p.vx === 0 && p.vy === 0)) {
-      /* A real movement burst just ended -> PAUSE with zero velocity before
-       * the next re-seed. If it was already (0,0) — i.e. this WAS the pause
-       * — do nothing extra; the `steps===0` branch above fires next tick and
-       * re-seeds normally. */
-      p.vx = 0; p.vy = 0;
-      p.steps = this.rng.next() & 15;                  // 0..15
+    if (p.steps === 0) {
+      if (p.vx === 0 && p.vy === 0) {
+        reseed();                                       // CS:0x81B1 — pause ended, re-seed same tick
+      } else {
+        p.vx = 0; p.vy = 0;
+        p.steps = this.rng.next() & 15;                 // CS:0x81B3 — pause 0..15
+      }
     }
   }
 }

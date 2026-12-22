@@ -490,8 +490,14 @@ export class Brood {
       }
 
       s.strength = contact({ x: s.x, y: s.y, w: BROOD_BOX.w, h: BROOD_BOX.h, hp: s.strength });   // CS:0x8997/0x899A
+      const sx = s.x - cam.x, sy = s.y - cam.y;
+      /* CS:0x89B3-0x89D4 / loc_8A20: free slot when offscreen or below world floor. */
+      if (s.y >= 0x400 || sx < -250 || sx > 570 || sy < -120 || sy > 312) {
+        s.frame = -1;
+        continue;
+      }
       const sprite = BROOD_SPRITE_TABLE[s.frame] + broodFacingOffset(s.vx);                        // CS:0x899D-0x89AA
-      drawn.push({ x: s.x - cam.x, y: s.y - cam.y, sprite, gfxExport: 1 });
+      drawn.push({ x: sx, y: sy, sprite, gfxExport: 1 });
       if (s.strength < 0) {                               // CS:0x89E6 `jns 0x8a00`
         this.killed++;
         if (score) score.addHundreds(BROOD_KILL_DL);      // CS:0x89F3-0x89F8: dl = 0x10, 1000
@@ -721,7 +727,7 @@ export class Nests {
         s.timer -= 1;                                    // CS:0x886B
         if (s.timer < 0) { s.timer = HATCH_RELOAD; s.state += 1; this.hatched++; }
       }
-    } else if (tock === 0) {                             // CS:0x8834, DS:0x36c
+    } else if (tock !== 0) {                             // CS:0x8834, DS:0x36c: jz skip -> advance when nonzero
       s.state += 1;                                      // CS:0x883B
       if (s.state === 0) return true;                    // CS:0x8840 -> the live AI
     }

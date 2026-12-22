@@ -258,8 +258,16 @@ export class TitleMenu {
     const downEdge = !!input.down && !this.dirPrev.down;
     this.dirPrev.up = !!input.up;
     this.dirPrev.down = !!input.down;
-    if (upEdge) { this.cursor = Math.max(0, this.cursor - 1); return { sfx: MENU_CLICK_SFX }; }        // CS:0x2D18 clamp at 0
-    if (downEdge) { this.cursor = Math.min(MENU_OPTIONS.length - 1, this.cursor + 1); return { sfx: MENU_CLICK_SFX }; } // CS:0x2D28 clamp
+    if (upEdge) {
+      const prev = this.cursor;
+      this.cursor = Math.max(0, this.cursor - 1);
+      return this.cursor !== prev ? { sfx: MENU_CLICK_SFX } : null;     // CS:0x2D53-0x2D5F — no click at boundary
+    }
+    if (downEdge) {
+      const prev = this.cursor;
+      this.cursor = Math.min(MENU_OPTIONS.length - 1, this.cursor + 1);
+      return this.cursor !== prev ? { sfx: MENU_CLICK_SFX } : null;     // CS:0x2D26-0x2D45 — no click at boundary
+    }
 
     const fireEdge = !!input.fire && !this.firePrev;
     this.firePrev = !!input.fire;

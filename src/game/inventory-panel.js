@@ -290,7 +290,9 @@ export const PANEL_ICON_Y = 4;
 /** CS:0x1ef7-0x1f0a — the two popup-only icon sprites get a smaller dedicated
  *  variant when shown in this panel instead of their own (raised, larger)
  *  floating-popup sprite. Keyed by the ordinary `170+type` stamped sprite id. */
-const ICON_REMAP = { 0x117: 0xb7, 0x118: 0xcc };
+/* CS:0x1EF7-0x1F0D: 0x117 (type 109 "magical gem") -> 0xCC (204),
+ * 0x118 (type 110 "treasure chest") -> 0xB7 (183). */
+const ICON_REMAP = { 0x117: 0xcc, 0x118: 0xb7 };
 
 /** CS:0x1e21/0x1e93 — the counter's saturation cap; below 1 the highlight hides. */
 const COUNTER_MAX = 0xc;
@@ -325,7 +327,7 @@ export class InventoryPanel {
     /** DS:0x367 — the pending selector the FIRE tap writes (CS:0x6171);
      *  the panel draw copies it into DS:0x366 (CS:0x1F5A). */
     this.pending = 0;
-    this.counter = 0;   // DS:0x350
+    this.counter = -1;  // DS:0x350 — CS:0x8ECE initializes to -1 (0xFF)
     this.delta = 0;     // DS:0x352
   }
 
